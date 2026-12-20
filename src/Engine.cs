@@ -1,0 +1,321 @@
+using System;
+using System.Text;
+using System.Linq;
+using System.IO;
+using System.Reflection;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+[assembly:AssemblyTitle("云栈 VPS 助手")]
+[assembly:AssemblyDescription("私人 VPS 部署、测速与配置管理")]
+[assembly:AssemblyProduct("云栈 VPS 助手")]
+[assembly:AssemblyCompany("YunZhan contributors")]
+[assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
+[assembly:AssemblyVersion("1.4.1.0")]
+[assembly:AssemblyFileVersion("1.4.1.0")]
+namespace YunZhan {
+public class Machine {
+ public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
+ public int Ssh=22,Port=39184;
+ public bool Eligible,Demo,Legacy;
+ public bool Pending,Lightsail;
+ [ScriptIgnore] public bool Missing;
+ public bool HasProfile {get{return !Demo && Regex.IsMatch(Pin??"",@"\A[0-9a-f]{64}\z");}}
+ public bool Ready {get{return State=="已部署"&&(Demo||HasProfile);}}
+ public void Reopen(){
+    Eligible=false;Missing=false;
+    if(Pending||State=="未发现服务")State="需检查";
+    if(State=="检查通过"||(State=="已部署"&&!HasProfile))State="待检查";
+ }
+ public Machine Copy(){return (Machine)MemberwiseClone();}
+ public static Machine Example(){return new Machine{Demo=true,Name="东京 · 演示节点",Host="192.0.2.10",OS="Debian 13 · amd64",Capacity="可用内存 384 MB · 可用磁盘 13 GB"};}
+ public static Machine New(){return new Machine{Id=Guid.NewGuid().ToString("N"),Password=Engine.RandomHex()};}
+}
+public static class Engine {
+ public static string Home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"YunZhanVPS");
+ public static string StorePath {get{return Path.Combine(Home,"nodes.v1");}}
+ public static string Script(){using(var r=new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("remote.py"),Encoding.UTF8))return r.ReadToEnd().Replace("\r\n","\n");}
+ public static string RandomHex(){var a=new byte[32];using(var rng=new RNGCryptoServiceProvider())rng.GetBytes(a);return BitConverter.ToString(a).Replace("-","").ToLowerInvariant();}
+ public static void Check(bool ok,string why){if(!ok)throw new InvalidOperationException(why);}
+ public static void Validate(Machine m){
+   Check(m!=null&&!m.Demo,"请选择真实档案。");
+   Check(Regex.IsMatch(m.Id??"",@"\A[0-9a-f]{32}\z")&&Regex.IsMatch(m.Password??"",@"\A[a-f0-9]{64}\z"),"凭据不完整。");
+   Check(!String.IsNullOrWhiteSpace(m.Name)&&m.Name.Length<=42&&!m.Name.Any(char.IsControl),"请填写 1 至 42 个字符的名称。");
+   IPAddress ip=null;
+   Check(!String.IsNullOrEmpty(m.Host)&&IPAddress.TryParse(m.Host,out ip)&&ip.AddressFamily==AddressFamily.InterNetwork&&ip.ToString()==m.Host,"请填写标准的公网 IPv4 地址。");
+   var a=ip.GetAddressBytes();int x=a[0],y=a[1],z=a[2];
+   Check(!(x==0||x==10||x==127||x>=224||(x==169&&y==254)||(x==172&&y>=16&&y<=31)||(x==100&&y>=64&&y<=127)||(x==192&&(y==168||(y==0&&(z==0||z==2))))||(x==198&&(y==18||y==19||(y==51&&z==100)))||(x==203&&y==0&&z==113)),"仅接受公网 IPv4，不支持内网或示例地址。");
+   Check(m.Ssh>0&&m.Ssh<65536&&m.Port>=1024&&m.Port<65536,"SSH 端口范围 1–65535，节点端口范围 1024–65535。");
+   Check(String.IsNullOrEmpty(m.KeyFile)||(Regex.IsMatch(m.KeyFile,@"^[a-zA-Z]:\\")&&!m.KeyFile.Any(char.IsControl)&&!m.KeyFile.Contains("\"")&&!m.KeyFile.EndsWith("\\")&&!m.KeyFile.EndsWith(".pub",StringComparison.OrdinalIgnoreCase)),"请选择本机 SSH 私钥文件，不能选择 .pub 公钥。");
+   Check(String.IsNullOrEmpty(m.Pin)||m.HasProfile,"证书指纹无效。");
+ }
+ public static void Atomic(string path,byte[] bytes){
+   var tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+   try{using(var s=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))s.Write(bytes,0,bytes.Length);
+     if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+   }finally{if(File.Exists(tmp))File.Delete(tmp);}
+ }
+ public static void Save(string path,List<Machine> list){
+   var rows=list.Where(x=>!x.Demo).ToList();ValidateRows(rows);
+   var raw=Encoding.UTF8.GetBytes("YZ1\n"+new JavaScriptSerializer().Serialize(rows));
+   var enc=ProtectedData.Protect(raw,null,DataProtectionScope.CurrentUser);
+   Check(enc.Length<4194304,"档案超过 4 MB，原文件未改动。");
+   Directory.CreateDirectory(Path.GetDirectoryName(path));Atomic(path,enc);
+ }
+ public static void ExportBackup(string path,List<Machine> list){
+   Check(String.Equals(Path.GetExtension(path),".yzbak",StringComparison.OrdinalIgnoreCase),"请将备份保存为 .yzbak 文件。");
+   Check(!File.Exists(path),"文件已存在，请为备份选择新文件名。");
+   string staging=path+"."+Guid.NewGuid().ToString("N")+".part";
+   try{Save(staging,list);Read(staging);File.Move(staging,path);}
+   finally{if(File.Exists(staging))File.Delete(staging);}
+ }
+ static void ValidateRows(List<Machine> rows){
+   Check(rows!=null,"备份结构错误。");
+   foreach(var m in rows)Validate(m);
+   Check(rows.Select(x=>x.Host).Distinct().Count()==rows.Count,"档案内有重复地址。");
+   Check(rows.Select(x=>x.Id).Distinct().Count()==rows.Count,"档案内有重复编号。");
+ }
+ public static List<Machine> Merge(List<Machine> existing,List<Machine> imported){
+   ValidateRows(existing);ValidateRows(imported);
+   var list=new List<Machine>(existing);
+   foreach(var m in imported){
+      if(list.Any(y=>m.Id==y.Id||m.Host==y.Host||String.Equals(m.Name,y.Name,StringComparison.OrdinalIgnoreCase)))continue;
+      var copy=m.Copy();copy.Reopen();if(copy.HasProfile)copy.State="需检查";list.Add(copy);
+   }
+   return list;
+ }
+ public static List<Machine> Upsert(List<Machine> list,Machine existing,Machine edited){
+    var m=edited.Copy();Validate(m);
+    string previous=existing==null?null:existing.Id;
+    if(existing!=null){
+        Check(list.Any(x=>x.Id==previous)&&m.Id==previous,"原档案已变化，请重新打开。");
+        Check((!existing.HasProfile&&!existing.Pending)||(existing.Host==m.Host&&existing.Port==m.Port),"节点未确认移除，不能替换地址或端口。");
+        if(existing.Host!=m.Host){
+           m.Id=Guid.NewGuid().ToString("N");m.Password=RandomHex();
+           m.Speed=m.OS=m.Last=m.Capacity=m.Note="";m.Legacy=false;
+        }
+    }
+    m.Eligible=false;m.Missing=false;
+    if(m.Pending||m.State=="未发现服务")m.State="需检查";
+    else if(!m.HasProfile)m.State="待检查";
+    var next=list.Where(x=>x.Id!=previous).ToList();
+    Check(!next.Any(x=>String.Equals(x.Name,m.Name,StringComparison.OrdinalIgnoreCase)||x.Host==m.Host),"此名称或地址已有档案。");
+    next.Insert(0,m);ValidateRows(next);return next;
+ }
+ public static Machine ForgetMissing(Machine m){
+    Check(m.Missing&&m.HasProfile&&!m.Demo,"请先重新检查并确认原服务已经移除。");
+    var fresh=Machine.New();fresh.Name=m.Name;fresh.Host=m.Host;fresh.Port=m.Port;
+    fresh.Ssh=m.Ssh;fresh.KeyFile=m.KeyFile;fresh.Lightsail=m.Lightsail;return fresh;
+ }
+ public static List<Machine> Read(string path){
+   var size=new FileInfo(path).Length;
+   Check(size>0&&size<4194304,"档案为空或体积异常。");
+   try{
+     string s=Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(path),null,DataProtectionScope.CurrentUser));
+     Check(s.StartsWith("YZ1\n",StringComparison.Ordinal),"文件版本不受支持。");
+     var l=new JavaScriptSerializer().Deserialize<List<Machine>>(s.Substring(4));
+     ValidateRows(l);foreach(var m in l)m.Reopen();return l;
+   }catch(CryptographicException){throw new InvalidDataException("解密失败。请确认备份完整，并使用创建备份时的电脑和 Windows 账号。");}
+ }
+ public static string Recover(List<Machine> good){
+   Check(good.Count>0,"备份中没有可恢复的档案。");
+   string old=StorePath+".unreadable-"+Guid.NewGuid().ToString("N").Substring(0,10);
+   File.Copy(StorePath,old,false);
+   Save(StorePath,good);return old;
+ }
+ public static string Profile(Machine m,bool test,int port){
+   Validate(m);Check(m.Ready&&!m.Missing&&!m.Pending,"请先部署节点，或刷新已部署服务的状态。");
+   var b=new StringBuilder();
+   b.AppendLine("# YunZhan · Private profile · Never share this file");
+   b.AppendLine("mixed-port: "+port+"\nallow-lan: false\nbind-address: 127.0.0.1\nipv6: false\nmode: rule\nlog-level: error\ntun:\n  enable: false");
+   b.AppendLine("proxies:\n  - name: HY2\n    type: hysteria2\n    server: "+m.Host+"\n    port: "+m.Port+"\n    password: '"+m.Password+"'\n    sni: yunzhan.invalid\n    fingerprint: '"+m.Pin+"'\n    alpn: [h3]\n    udp: true");
+   if(test){b.AppendLine("rules:\n  - MATCH,HY2");return b.ToString();}
+   b.AppendLine(@"proxy-groups:
+  - name: 海外
+    type: select
+    proxies: [HY2]
+dns:
+  enable: true
+  ipv6: false
+  default-nameserver: ['https://223.5.5.5/dns-query', 'system']
+  nameserver:
+    - 'https://1.1.1.1/dns-query#HY2'
+    - 'https://8.8.8.8/dns-query#HY2'
+  nameserver-policy:
+    'geosite:cn,private': ['https://223.5.5.5/dns-query#DIRECT','system']
+  direct-nameserver: ['https://223.5.5.5/dns-query#DIRECT','system']
+rules:
+  - GEOSITE,private,DIRECT
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - GEOSITE,CN,DIRECT
+  - GEOIP,CN,DIRECT,no-resolve
+  - MATCH,海外");
+   return b.ToString();
+ }
+ [DllImport("kernel32.dll")]static extern bool AllocConsole();
+ [DllImport("kernel32.dll")]static extern bool FreeConsole();
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern bool SetConsoleTitle(string s);
+ public static string Payload(Machine m,string op){
+   Validate(m);Check(new[]{"check","install","repair","remove"}.Contains(op),"未知操作。");
+   string proof;
+   using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
+   var data=new {act=op,id=m.Id,port=m.Port,key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0};
+   return Script().Replace("__REQUEST_JSON__",new JavaScriptSerializer().Serialize(data));
+ }
+ public static void AcceptReply(Machine m,string op,string result,string value,int exitCode){
+    Check(exitCode==0,"SSH 会话中断或指令执行失败。请重新检查服务器。");
+    if(result=="attention"&&op=="check"&&m.Pending&&!m.HasProfile&&Regex.IsMatch(value??"",@"\A[a-f0-9]{64}\z")){
+        m.Pin=value;m.State="需检查";m.Eligible=m.Missing=m.Pending=false;return;
+    }
+    if(result=="ready"&&(op=="install"||op=="repair"||op=="check")&&Regex.IsMatch(value??"",@"\A[a-f0-9]{64}\z")){
+        Check(!m.HasProfile||m.Pin==value,"证书指纹已变化，请先核实。已保留原档案。");
+        m.Pin=value;m.State="已部署";m.Eligible=m.Missing=m.Pending=false;return;
+    }
+    if(result=="absent"&&op=="check"&&m.HasProfile){
+        m.State="未发现服务";m.Missing=true;m.Eligible=m.Pending=false;return;
+    }
+    if(result=="eligible"&&op=="check"){
+        Check(!m.HasProfile,"服务器上没有找到已记录的节点。已保留原档案，请核实主机。");
+        m.Eligible=true;m.Pending=m.Missing=false;m.State="检查通过";return;
+    }
+    if(result=="removed"&&op=="remove"){
+        m.State="已卸载";m.Pin="";m.Eligible=m.Pending=m.Missing=false;m.Password=RandomHex();m.Speed="";return;
+    }
+    throw new InvalidDataException("没有收到与本次操作匹配的结果，请重新检查。");
+ }
+ internal static void MarkForCheck(Machine m,string op,Action persist){
+    Check(op=="install"||op=="repair"||op=="remove","操作无效。");
+    var prior=m.Copy();
+    m.Pending=op=="install";m.State="需检查";m.Eligible=false;
+    try{persist();}catch{m.Pending=prior.Pending;m.State=prior.State;m.Eligible=prior.Eligible;throw;}
+ }
+ internal static string Destination(Machine m){
+    Validate(m);
+    // The shell expands SSH_CONNECTION into four space-delimited fields before sudo clears it.
+    return (m.Lightsail?"admin@":"root@")+m.Host+" \""+
+       (m.Lightsail?"sudo -n /usr/bin/python3 -I -X utf8 -u - $SSH_CONNECTION":"python3 -I -X utf8 -u -")+"\"";
+ }
+ public static void Remote(Machine m,string op,Action<string> report,Action beforeChange){
+    Validate(m);
+    Check(op!="install"||(m.Eligible&&!m.HasProfile&&!m.Pending),"请先检查服务器。");
+    Check(op!="remove"&&op!="repair"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
+    string ssh=Path.Combine(Environment.SystemDirectory,@"OpenSSH\ssh.exe");
+    Check(File.Exists(ssh),"请在 Windows 可选功能中安装 OpenSSH 客户端。");
+    Directory.CreateDirectory(Home);
+    var key=String.IsNullOrEmpty(m.KeyFile)?"":" -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -i \""+m.KeyFile+"\"";
+    if(key!="")Check(File.Exists(m.KeyFile),"未找到密钥，请更新档案中的私钥路径。");
+    string args="-F none -T -o StrictHostKeyChecking=ask -o UserKnownHostsFile=hosts -o HashKnownHosts=yes -o GlobalKnownHostsFile=none -o UpdateHostKeys=no -o NumberOfPasswordPrompts=2 -o ConnectTimeout=14 -o ServerAliveInterval=20 -o ServerAliveCountMax=3"+key+" -p "+m.Ssh+" "+Destination(m);
+    bool hasConsole=AllocConsole();if(hasConsole)SetConsoleTitle("云栈  ·  核对服务器指纹后再登录  ·  "+m.Host);
+    try{
+     Exchange(new ProcessStartInfo(ssh,args){WorkingDirectory=Home},m,op,report,beforeChange);
+    }finally{if(hasConsole)FreeConsole();}
+ }
+ internal static void Exchange(ProcessStartInfo info,Machine m,string op,Action<string> report,Action beforeChange){
+     info.UseShellExecute=false;info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.StandardOutputEncoding=Encoding.UTF8;
+     using(var proc=new Process{StartInfo=info}){
+       string result=null,value=null,error=null,os=m.OS,capacity=m.Capacity;bool legacy=false;
+       Check(proc.Start(),"OpenSSH 未能启动。");
+       using(var timer=new Timer(delegate{try{if(!proc.HasExited)proc.Kill();}catch{}},null,600000,Timeout.Infinite)){
+         try{
+           byte[] bytes;
+           try{
+             if(op!="check")beforeChange();
+             bytes=Encoding.UTF8.GetBytes(Payload(m,op)+"\n");
+           }catch{
+             try{proc.StandardInput.Close();if(!proc.HasExited)proc.Kill();}catch{}
+             throw;
+           }
+           proc.StandardInput.BaseStream.Write(bytes,0,bytes.Length);proc.StandardInput.Close();
+           string line;
+           while((line=proc.StandardOutput.ReadLine())!=null){
+             if(!line.StartsWith("YZ1|")||line.Length>320)continue;
+             var pieces=line.Split(new[]{'|'},3);if(pieces.Length!=3)continue;
+             string kind=pieces[1],v=pieces[2].Replace(m.Password,"***");
+             if(kind=="eligible"||kind=="ready"||kind=="removed"||kind=="absent"||kind=="attention"){
+                if(result!=null)error="收到多条完成信息，请重新检查。";
+                result=kind;value=v;continue;
+             }
+             if(kind=="os")os=v;
+             if(kind=="capacity")capacity=v;
+             if(kind=="error"){error=v;continue;}
+             if(kind=="legacy"){legacy=true;report(v);continue;}
+             if(new[]{"os","capacity","fetch","start","check","config","rollback"}.Contains(kind))report(v);
+           }
+           proc.WaitForExit();
+           Check(error==null&&proc.ExitCode==0,error??("登录或远程步骤未完成。请核对 SSH 指纹、端口、Python 3 和"+(m.Lightsail?" admin 免密 sudo 权限。":" root 权限。")));
+           AcceptReply(m,op,result,value,proc.ExitCode);m.OS=os;m.Capacity=capacity;m.Legacy=legacy;
+           report(result=="ready"?"已核对监听端口和来源限制":result=="eligible"?"检查通过，可以部署。":result=="absent"?"远端未发现原服务，凭据已保留。":result=="attention"?"已找回节点凭据，请核实状态后再修复。":"已卸载专属节点。");
+         }catch(IOException){throw new InvalidOperationException("SSH 会话中断。请确认登录信息和主机指纹，再重新检查。");}
+       }
+     }
+ }
+ internal static void WaitForPort(Process p,int port,int ms){
+   var watch=Stopwatch.StartNew();
+   while(watch.ElapsedMilliseconds<ms){
+     Check(!p.HasExited,"内核启动失败。请确认使用支持 HY2 的 Mihomo。");
+     try{
+        using(var client=new TcpClient()){
+          var ar=client.BeginConnect(IPAddress.Loopback,port,null,null);
+          using(var ev=ar.AsyncWaitHandle){if(ev.WaitOne(150)){client.EndConnect(ar);return;}}
+        }
+     }catch(SocketException){}
+     Thread.Sleep(100);
+   }
+   throw new TimeoutException("临时内核未在 10 秒内就绪，请检查内核文件。");
+ }
+ public static string Speed(Machine m,string exe,Action<string> report){
+   string temp=Path.Combine(Home,"probe-"+Guid.NewGuid().ToString("N"));
+   int port;
+   var l=new TcpListener(IPAddress.Loopback,0);l.Start();port=((IPEndPoint)l.LocalEndpoint).Port;l.Stop();
+   string config=Profile(m,true,port);
+   Check(File.Exists(exe)&&Regex.IsMatch(Path.GetFileName(exe),@"^(verge-)?mihomo[-\w.]*\.exe$",RegexOptions.IgnoreCase),"请选择可信的 Mihomo 内核程序。");
+   Directory.CreateDirectory(temp);
+   var p=new Process{StartInfo=new ProcessStartInfo(exe,"-d \""+temp+"\" -f \""+Path.Combine(temp,"config.yaml")+"\""){WorkingDirectory=temp,UseShellExecute=false,CreateNoWindow=true}};
+   bool started=false;
+   try{
+     File.WriteAllText(Path.Combine(temp,"config.yaml"),config,new UTF8Encoding(false));
+     started=p.Start();Check(started,"无法启动临时内核。");WaitForPort(p,port,10000);
+     File.Delete(Path.Combine(temp,"config.yaml"));
+     // The legacy Framework host rejects protocol value 0 during an HTTPS proxy handshake.
+     ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+     var proxy=new WebProxy("127.0.0.1",port);
+     var test=(HttpWebRequest)WebRequest.Create("https://www.cloudflare.com/cdn-cgi/trace");test.Proxy=proxy;test.Timeout=13000;test.ReadWriteTimeout=12000;test.AllowAutoRedirect=false;
+     var watch=Stopwatch.StartNew();
+     using(var resp=test.GetResponse())using(var r=new StreamReader(resp.GetResponseStream())){
+       Check(r.ReadToEnd().Replace("\r","").Split('\n').Contains("ip="+m.Host),"出口 IP 与档案不一致，未继续测速。");
+     }
+     report("出口已确认  ·  HTTPS 请求 "+watch.ElapsedMilliseconds+" ms");
+     var req=(HttpWebRequest)WebRequest.Create("https://speed.cloudflare.com/__down?bytes=5000000");req.Proxy=proxy;req.Timeout=15000;req.ReadWriteTimeout=12000;req.AllowAutoRedirect=false;
+     watch.Restart();int count=0;
+     using(var resp=(HttpWebResponse)req.GetResponse())using(var s=resp.GetResponseStream()){
+        Check(resp.StatusCode==HttpStatusCode.OK&&(resp.ContentLength<0||resp.ContentLength==5000000),"测速响应长度或状态异常。");
+        var b=new byte[65536];int n;while(count<5000000&&(n=s.Read(b,0,b.Length))>0){count+=n;Check(watch.Elapsed.TotalSeconds<40,"测速超时。");}
+     }
+     Check(count==5000000,"下载未完整结束。");
+     return (count/1000000.0/Math.Max(.001,watch.Elapsed.TotalSeconds)).ToString("0.00",CultureInfo.InvariantCulture)+" MB/s";
+   }finally{
+     try{if(started&&!p.HasExited){try{p.Kill();p.WaitForExit(4000);}catch(InvalidOperationException){}}}
+     finally{
+       p.Dispose();
+       try{
+         string path=Path.Combine(temp,"config.yaml");if(File.Exists(path))File.Delete(path);
+         foreach(string f in Directory.GetFiles(temp))File.Delete(f);
+         if(Directory.GetFileSystemEntries(temp).Length==0)Directory.Delete(temp);
+       }catch(IOException){report("临时目录仍被占用，请检查 "+temp);}
+       catch(UnauthorizedAccessException){report("请检查临时目录的访问权限："+temp);}
+     }
+   }
+ }
+}
+}

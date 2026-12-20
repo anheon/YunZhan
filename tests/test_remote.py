@@ -1,0 +1,407 @@
+"""Offline only. No subprocess, network, real /etc or /opt writes."""
+import unittest,tempfile,os,sys,hashlib,io,json,contextlib,types
+from pathlib import Path
+from unittest.mock import patch
+ROOT_DIR=Path(__file__).resolve().parent.parent
+class Remote(unittest.TestCase):
+    def setUp(self):
+        scratch=ROOT_DIR/'build'/'scratch'
+        scratch.mkdir(parents=True,exist_ok=True)
+        self.t=tempfile.TemporaryDirectory(dir=scratch)
+        self.addCleanup(self.t.cleanup)
+        self.d=Path(self.t.name)
+        self.req=dict(id='a'*32,port=39184,act='install',key='1'*64)
+        self.req['proof']=hashlib.sha256(self.req['key'].encode()).hexdigest()
+        self.req['pin']=''
+        src=(ROOT_DIR/'src'/'remote.py').read_text(encoding='utf8')
+        src=src.replace('import os, sys, stat, time, json, re, ipaddress, platform, shutil, hashlib, subprocess, tempfile, signal, fcntl','import os,sys,time,json,re,ipaddress,platform,shutil,hashlib,subprocess,tempfile,signal')
+        src=src.replace('os.umask(0o077)','').replace('os.environ.update(PATH=', '# disabled: os.environ.update(PATH=')
+        src=src.replace('__REQUEST_JSON__',repr(self.req)).replace("dir='/opt'","dir=SCRATCH")
+        src=src.replace("Path('/run/lock/yunzhan-hy2.lock')","TESTLOCK")
+        lock=types.SimpleNamespace(exists=lambda:False,open=lambda mode:io.StringIO())
+        flags=types.SimpleNamespace(LOCK_EX=2,LOCK_NB=4,flock=lambda *a:None)
+        self.m={'__name__':'test','SCRATCH':str(self.d),'io':io,'TESTLOCK':lock,'fcntl':flags}
+        exec(compile(src,'fixture','exec'),self.m)
+        self.original=self.m.copy()
+        self.m.update(ROOT=self.d/'managed',UNIT=self.d/'unit',oscheck=lambda:('x86_64',444,4000),
+            clean_host=lambda *a:'filter',active=False,healthy=lambda data:self.healthy,call=self.fake,
+            out=lambda *a:'inactive' if '--property=ActiveState' in a else '',udp=lambda p:'',isup=lambda:False,certificate=lambda:'a'*64)
+        self.m['PACKAGES']['x86_64']=('amd64',hashlib.sha256(b'MOCK').hexdigest())
+        self.healthy=True
+        self.calls=[]
+        self.env=patch.dict(os.environ,{'SSH_CONNECTION':'8.8.4.4 12000 1.2.3.4 22'})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.sp=patch('subprocess.run',side_effect=self.untar)
+        self.sp.start()
+        self.addCleanup(self.sp.stop)
+        self.oldclean=src[src.index('def clean_host'):src.index('def unit_text')]
+    def fake(self,*args,**kw):
+        self.calls.append(args[0])
+        if args[0]=='curl':Path(args[args.index('-o')+1]).write_bytes(b'MOCK')
+        if args[0]=='openssl':
+            Path(args[args.index('-keyout')+1]).write_text('PRIVATE')
+            Path(args[args.index('-out')+1]).write_text('PUBLIC')
+        state='ActiveState=inactive\nUnitFileState=disabled\nLoadState=loaded\n' if 'show' in args else ''
+        return types.SimpleNamespace(returncode=1 if 'is-enabled' in args else 0,stdout=state.encode())
+    def untar(self,args,stdout,**kw):
+        assert args[0]=='tar'
+        stdout.write(b'FAKE')
+        return types.SimpleNamespace(returncode=0)
+    def runstep(self,act):
+        self.req['act']=act
+        if act in ('repair','remove') and not self.req.get('pin'):self.req['pin']='a'*64
+        capture=io.StringIO()
+        with contextlib.redirect_stdout(capture):self.m['main'](self.req)
+        if self.req['key']:self.assertNotIn(self.req['key'],capture.getvalue())
+        self.assertNotIn(self.req['proof'],capture.getvalue())
+        return capture.getvalue()
+    def test_readonly(self):
+        self.assertIn('eligible',self.runstep('check'))
+        self.assertFalse(self.calls)
+        self.assertFalse(list(self.d.iterdir()))
+    def test_sudo_login_context(self):
+        self.m['login_context'](['8.8.8.8','44923','172.26.1.1','22'])
+        self.assertEqual(os.environ['SSH_CONNECTION'],'8.8.8.8 44923 172.26.1.1 22')
+        self.assertIn('eligible',self.runstep('check'))
+    def test_bad_login_context(self):
+        for args in [['8.8.8.8'],['8.8.8.8','70000','172.26.1.1','22'],['::1','1234','172.26.1.1','22']]:
+            with self.assertRaises((ValueError,self.m['Failure'])):self.m['login_context'](args)
+        self.assertFalse(self.calls)
+    def test_lifecycle(self):
+        self.runstep('install')
+        self.assertTrue(self.m['own'](self.req))
+        folder=self.m['ROOT']
+        self.assertEqual(json.loads((folder/'config.json').read_text())['inbounds'][0]['type'],'hysteria2')
+        self.assertIn('ready',self.runstep('check'))
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.8.8 12000 1.2.3.4 22'}):
+            with self.assertRaises(self.m['Failure']):self.runstep('check')
+            self.runstep('repair')
+            self.assertEqual((folder/'peer').read_text(),'8.8.8.8')
+        self.runstep('remove')
+        self.assertFalse(folder.exists())
+        self.assertFalse(self.m['UNIT'].exists())
+    def test_rollback(self):
+        self.healthy=False
+        with self.assertRaises(self.m['Failure']):self.runstep('install')
+        self.assertFalse(list(self.d.iterdir()))
+    def test_bad_sha(self):
+        self.m['PACKAGES']['x86_64']=('amd64','wrong')
+        with self.assertRaises(self.m['Failure']):self.runstep('install')
+        self.assertNotIn('systemctl',self.calls)
+        self.assertFalse(list(self.d.iterdir()))
+    def test_preexisting(self):
+        self.m['UNIT'].write_text('Existing')
+        with self.assertRaises(self.m['Failure']):self.runstep('install')
+        self.assertEqual(self.m['UNIT'].read_text(),'Existing')
+        self.assertEqual(self.calls,[])
+    def test_foreign(self):
+        self.runstep('install')
+        self.req['id']='b'*32
+        with self.assertRaises(self.m['Failure']):self.runstep('remove')
+        self.assertTrue(self.m['UNIT'].exists())
+    def test_port(self):
+        exec(self.oldclean,self.m)
+        self.m['udp']=lambda port:'LISTEN'
+        with self.assertRaisesRegex(self.m['Failure'],'端口'):self.runstep('install')
+        self.assertEqual(self.calls,[])
+    def test_existing_node(self):
+        exec(self.oldclean,self.m)
+        self.m['out']=lambda *a:'jp-hy2.service enabled' if a[0]=='systemctl' else ''
+        with self.assertRaisesRegex(self.m['Failure'],'代理'):self.runstep('install')
+        self.assertFalse(self.calls)
+    def test_init_failure(self):
+        self.req['act']='repair'
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertFalse(self.calls)
+    def test_external_config_protected(self):
+        self.runstep('install')
+        f=self.m['ROOT']/'config.json'
+        f.write_text('{"modified": true}')
+        self.calls.clear()
+        with self.assertRaises(self.m['Failure']):self.runstep('remove')
+        self.assertTrue(f.exists())
+        self.assertFalse(self.calls)
+    def test_untracked_file_keeps_service(self):
+        self.runstep('install')
+        extra=self.m['ROOT']/'handwritten.txt'
+        extra.write_text('keep')
+        self.calls.clear()
+        with self.assertRaises(self.m['Failure']):self.runstep('remove')
+        self.assertEqual(extra.read_text(),'keep')
+        self.assertTrue(self.m['UNIT'].exists())
+        self.assertFalse(self.calls)
+    def test_collision_before_unit_write(self):
+        save=self.m['save']
+        def inject(path,*args):
+            if path==self.m['UNIT']:path.write_text('foreign')
+            save(path,*args)
+        self.m['save']=inject
+        with self.assertRaises((FileExistsError,self.m['Failure'])):self.runstep('install')
+        self.assertEqual(self.m['UNIT'].read_text(),'foreign')
+        self.assertNotIn('systemctl',self.calls)
+    def test_repair_restores_original(self):
+        self.runstep('install')
+        old={f:f.read_bytes() for f in self.m['ROOT'].iterdir()}
+        self.healthy=False
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.8.8 12000 1.2.3.4 22'}):
+            with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertEqual(old,{f:f.read_bytes() for f in self.m['ROOT'].iterdir()})
+    def test_local_port_owner(self):
+        self.runstep('install')
+        src=self.m['ROOT']/'peer'
+        src.write_text('8.8.8.8')
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+    def test_changed_binary_protected(self):
+        self.runstep('install')
+        binary=self.m['ROOT']/'sing-box'
+        binary.write_bytes(b'changed')
+        self.calls.clear()
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertFalse(self.calls)
+    def test_late_conflict(self):
+        calls=[]
+        def change(*args):
+            calls.append(1)
+            return 'filter' if len(calls)==1 else 'isolated'
+        self.m['clean_host']=change
+        with self.assertRaisesRegex(self.m['Failure'],'防火墙'):self.runstep('install')
+        self.assertFalse(list(self.d.iterdir()))
+        self.assertNotIn('systemctl',self.calls)
+    def test_broken_manifest(self):
+        self.runstep('install')
+        (self.m['ROOT']/'owner.json').write_text('{')
+        self.calls.clear()
+        with self.assertRaises(ValueError):self.runstep('remove')
+        self.assertFalse(self.calls)
+    def test_mismatched_port(self):
+        self.runstep('install');self.req['port']+=1;self.calls.clear()
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertFalse(self.calls)
+    def test_disallow_private_source(self):
+        with patch.dict(os.environ,{'SSH_CONNECTION':'192.168.4.1 12000 1.2.3.4 22'}):
+            with self.assertRaises(self.m['Failure']):self.runstep('install')
+        self.assertFalse(self.calls)
+    def test_offline_peer_change(self):
+        self.runstep('install')
+        self.req['key']=''
+        self.runstep('check');self.runstep('repair');self.runstep('remove')
+        self.assertFalse(list(self.d.iterdir()))
+    def test_unconfirmed_disable(self):
+        self.runstep('install')
+        self.m['call']=lambda *a,**kw:types.SimpleNamespace(returncode=0,stdout=b'')
+        with self.assertRaisesRegex(self.m['Failure'],'开机启动'):self.runstep('remove')
+        self.assertTrue(self.m['UNIT'].is_file())
+    def test_invalid_install_key(self):
+        self.req['key']='a'*64
+        with self.assertRaises(self.m['Failure']):self.runstep('install')
+        self.assertFalse(self.calls)
+    def test_incompatible_firewall(self):
+        self.m['out']=lambda *a:json.dumps(dict(nftables=[{'chain':dict(name='input',family='ip',hook='input',table='custom')}]))
+        with self.assertRaises(self.m['Failure']):self.m['filter_mode']()
+    def test_pre11_server_checked_only(self):
+        self.runstep('install')
+        p=self.m['ROOT']/'owner.json'
+        meta=json.loads(p.read_text());del meta['files'];p.write_text(json.dumps(meta))
+        self.assertIn('ready',self.runstep('check'))
+        with self.assertRaisesRegex(self.m['Failure'],'没有完整的文件校验'):self.runstep('remove')
+    def test_client_payloads(self):
+        folder=ROOT_DIR/'build'/'test'
+        if not (folder/'dummy-install.py').exists():self.skipTest('Build and run Verify.exe first')
+        for act in ['check','install','repair','remove']:
+            raw=(folder/('dummy-'+act+'.py')).read_bytes()
+            # Python consumes bytes on stdin. Some Windows pipes emit a UTF-8 BOM.
+            compile(raw,'embedded','exec')
+            script=raw.decode('utf-8-sig').replace('\r\n','\n')
+            for encoding in ('utf-8','utf-8-sig'):
+                with self.subTest(action=act,encoding=encoding):
+                    compile(script.encode(encoding),'embedded','exec')
+            request=next(l for l in script.splitlines() if l.startswith('REQUEST='))
+            self.assertEqual(script.replace(request,'REQUEST=__REQUEST_JSON__').strip(),(ROOT_DIR/'src'/'remote.py').read_text(encoding='utf8').strip())
+            self.req=json.loads(request[8:]);self.assertEqual(act,self.req['act'])
+            self.m['certificate']=lambda:'f'*64
+            self.assertEqual(bool(self.req['key']), act=='install')
+            self.assertEqual(self.req['pin'],'f'*64 if act in ('repair','remove') else '')
+            result=dict(check='eligible',install='ready',repair='ready',remove='removed')[act]
+            self.assertIn('YZ1|'+result+'|',self.runstep(act))
+        self.assertFalse(list(self.d.iterdir()))
+    def test_interrupted_install_with_new_peer(self):
+        self.runstep('install')
+        self.req.update(pending=1,key='')
+        self.calls.clear()
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.8.8 12000 1.2.3.4 22'}):
+            self.assertIn('YZ1|attention|'+'a'*64,self.runstep('check'))
+            self.assertFalse(self.calls)
+            self.assertIn('YZ1|ready|',self.runstep('repair'))
+    def test_check_while_install_running(self):
+        self.m['TESTLOCK'].exists=lambda:True
+        def busy(*args):raise BlockingIOError()
+        self.m['fcntl'].flock=busy
+        with self.assertRaises(self.m['Failure']):self.runstep('check')
+        self.assertFalse(self.calls)
+    def test_unit_still_listed(self):
+        self.req['pin']='e'*64
+        self.m['out']=lambda *a:'yunzhan-hy2.service disabled enabled' if 'list-unit-files' in a else ''
+        with self.assertRaises(self.m['Failure']):self.runstep('check')
+    def test_rollback_even_if_progress_pipe_lost(self):
+        self.healthy=False
+        original=self.m['say']
+        def progress(kind,text):
+            if kind=='rollback':raise BrokenPipeError('lost stdout')
+            original(kind,text)
+        self.m['say']=progress
+        with self.assertRaises((BrokenPipeError,self.m['Failure'])):self.runstep('install')
+        self.assertEqual(list(self.d.iterdir()),[])
+    def test_remove_on_manager_error(self):
+        self.runstep('install')
+        self.m['call']=lambda *a,**kw:types.SimpleNamespace(returncode=1,stdout=b'')
+        with self.assertRaises(self.m['Failure']):self.runstep('remove')
+        self.assertTrue(self.m['UNIT'].is_file())
+    def test_repair_rejects_stale_certificate(self):
+        self.runstep('install')
+        self.req['pin']='b'*64
+        self.calls.clear()
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertNotIn('systemctl',self.calls)
+    def test_remove_rejects_stale_certificate(self):
+        self.runstep('install')
+        self.req['pin']='b'*64
+        self.calls.clear()
+        with self.assertRaises(self.m['Failure']):self.runstep('remove')
+        self.assertTrue(self.m['UNIT'].exists())
+    def test_stop_changes_config(self):
+        self.runstep('install')
+        file=self.m['ROOT']/'config.json'
+        def race(*args,**kw):
+            if 'disable' in args:file.write_text('new owner edit')
+            return self.fake(*args,**kw)
+        self.m['call']=race
+        with self.assertRaises(self.m['Failure']):self.runstep('remove')
+        self.assertEqual(file.read_text(),'new owner edit')
+    def test_failed_stop_keeps_files(self):
+        self.runstep('install')
+        def cannot_stop(*args,**kw):
+            if 'disable' in args:return types.SimpleNamespace(returncode=1,stdout=b'')
+            return self.fake(*args,**kw)
+        self.m['call']=cannot_stop
+        with self.assertRaises(self.m['Failure']):self.runstep('remove')
+        self.assertTrue(self.m['UNIT'].is_file())
+    def test_post_removal_recheck(self):
+        self.runstep('install');self.runstep('remove')
+        self.req['pin']='e'*64
+        self.assertIn('YZ1|absent|',self.runstep('check'))
+    def test_absence_not_reported_if_port_taken(self):
+        self.req['pin']='e'*64
+        self.m['udp']=lambda p:'held'
+        with self.assertRaises(self.m['Failure']):self.runstep('check')
+    def test_service_still_activating(self):
+        self.runstep('install')
+        def fake(*args,**kw):
+            p=self.fake(*args,**kw)
+            if 'show' in args:p.stdout=p.stdout.replace(b'=inactive',b'=activating')
+            return p
+        self.m['call']=fake
+        with self.assertRaises(self.m['Failure']):self.runstep('remove')
+        self.assertTrue(self.m['UNIT'].exists())
+    def test_repair_race(self):
+        self.runstep('install')
+        f=self.m['ROOT']/'peer'
+        def race(*a,**kw):
+            if 'stop' in a:f.write_text('manual change')
+            return self.fake(*a,**kw)
+        self.m['call']=race
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertEqual(f.read_text(),'manual change')
+    def test_unknown_manager_state_before_repair(self):
+        self.runstep('install')
+        self.calls.clear()
+        self.m['out']=lambda *a:''
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertFalse(self.calls)
+    def test_stop_not_effective(self):
+        self.runstep('install')
+        self.m['out']=lambda *a:'active'
+        config=self.m['ROOT']/'config.json'
+        before=config.read_bytes()
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.8.8 12000 1.2.3.4 22'}):
+            with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertEqual(before,config.read_bytes())
+    def test_incompatible_service_states(self):
+        for state in ('activating','deactivating','unknown',''):
+            self.m['out']=lambda *a:state
+            with self.assertRaises(self.m['Failure']):self.m['stable_state']('docker')
+    def test_transient_docker(self):
+        exec(self.oldclean,self.m)
+        def output(*args):
+            if 'list-units' in args:return 'docker.service loaded activating start Docker'
+            if '--property=ActiveState' in args:return 'activating'
+            return ''
+        self.m['out']=output
+        with self.assertRaisesRegex(self.m['Failure'],'docker'):self.runstep('install')
+        self.assertFalse(self.calls)
+    def test_binary_systemctl_output(self):
+        self.runstep('install')
+        import subprocess
+        def child(args,**kw):
+            self.assertEqual(args[0],'systemctl')
+            self.assertIsInstance(kw['input'],bytes)
+            output=b'LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n' if 'show' in args else b''
+            return subprocess.CompletedProcess(args,0,output,b'')
+        self.m['call']=self.original['call']
+        with patch('subprocess.run',side_effect=child):
+            self.assertIn('YZ1|removed|',self.runstep('remove'))
+        self.assertFalse(list(self.d.iterdir()))
+    def test_repair_does_not_adopt_foreign_binary(self):
+        self.runstep('install')
+        folder=self.m['ROOT']
+        original=(folder/'owner.json').read_bytes()
+        def race(*a,**kw):
+            if 'start' in a:(folder/'sing-box').write_bytes(b'CHANGED')
+            return self.fake(*a,**kw)
+        self.m['call']=race
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertEqual((folder/'owner.json').read_bytes(),original)
+    def test_repair_rollback_preserves_late_edit(self):
+        self.runstep('install')
+        config=self.m['ROOT']/'config.json'
+        def manual_change(data):
+            config.write_bytes(b'manual edit')
+            return False
+        self.m['healthy']=manual_change
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertEqual(config.read_bytes(),b'manual edit')
+    def health(self,pids=(42,),source='8.8.4.4',dport=39184,allow=True,drop=True,isolated=False,legacy=False):
+        self.m['clean_host']=lambda *a:'isolated' if isolated else 'filter'
+        self.runstep('install')
+        if legacy:
+            owner=self.m['ROOT']/'owner.json'
+            record=json.loads(owner.read_text())
+            record.pop('files')
+            owner.write_text(json.dumps(record))
+        import subprocess
+        tag='yz-hy2-'+self.req['id'][:12]
+        rules=[]
+        for verdict,include in [('accept',allow),('drop',drop)]:
+            if not include:continue
+            family,table,chain=('ip','yz_hy2','inbound') if isolated else ('inet','filter','input')
+            exp=[dict(match=dict(left=dict(payload=dict(protocol='ip',field='saddr')),op='==' if verdict=='accept' else '!=',right=source)),
+                 dict(match=dict(left=dict(payload=dict(protocol='udp',field='dport')),op='==',right=dport)),{verdict:None}]
+            rules.append(dict(rule=dict(family=family,table=table,chain=chain,comment=tag,expr=exp)))
+        def child(args,**kw):
+            if args[0]=='ss':output=''.join('UNCONN 0 0 0.0.0.0:39184 0.0.0.0:* users:(("sing-box",pid=%d,fd=9))\n'%pid for pid in pids)
+            elif args[0]=='nft':output=json.dumps(dict(nftables=rules))
+            elif args[0]=='systemctl':output='42\n' if 'show' in args else ''
+            else:raise AssertionError(args)
+            return subprocess.CompletedProcess(args,0,output.encode(),b'')
+        for key in ['isup','udp','out','healthy','call']:self.m[key]=self.original[key]
+        with patch('subprocess.run',side_effect=child),patch('time.sleep'):
+            return self.m['healthy'](self.req)
+    def test_real_health_loop(self):self.assertTrue(self.health())
+    def test_isolated_healthy(self):self.assertTrue(self.health(isolated=True,allow=False))
+    def test_legacy_filter(self):self.assertTrue(self.health(drop=False,legacy=True))
+    def test_wrong_pid(self):self.assertFalse(self.health(pids=(142,)))
+    def test_multiple_owners(self):self.assertFalse(self.health(pids=(42,99)))
+    def test_missing_drop_rule(self):self.assertFalse(self.health(drop=False))
+    def test_wrong_source(self):self.assertFalse(self.health(source='8.8.4.5'))
+    def test_wrong_port(self):self.assertFalse(self.health(dport=39185))
+if __name__=='__main__':unittest.main(verbosity=2)

@@ -1,0 +1,231 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Web.Script.Serialization;
+using System.Text;
+using System.Diagnostics;
+
+namespace YunZhan {
+public class Test {
+ static Shell window;
+ static FrameworkElement ui;
+ static string root;
+ static void Req(bool ok){if(!ok)throw new Exception("Test failed");}
+ static void MustFail(Action act){
+    bool failed=false;try{act();}catch(Exception){failed=true;}Req(failed);
+ }
+ static void TestData(Machine m){
+    string file=Path.Combine(Engine.Home,"copy.yzbak");
+    var table=new List<Machine>{m};
+    string exportPath=Path.Combine(Engine.Home,Guid.NewGuid().ToString("N")+".yzbak");
+    Engine.ExportBackup(exportPath,table);
+    MustFail(()=>Engine.ExportBackup(exportPath,table));
+    MustFail(()=>Engine.ExportBackup(exportPath+".exe",table));
+    Req(Engine.Read(exportPath)[0].Id==m.Id);
+    File.Delete(exportPath);
+    Engine.Save(file,table);
+    var invalid=File.ReadAllBytes(file);
+    invalid[invalid.Length-1]^=0x17;
+    File.WriteAllBytes(file,invalid);
+    MustFail(()=>Engine.Read(file));
+    string tmp=Engine.Home;
+    Engine.Home=Path.Combine(root,"damaged");
+    Directory.CreateDirectory(Engine.Home);
+    File.WriteAllBytes(Engine.StorePath,invalid);
+    string retained=Engine.Recover(table);
+    Req(File.ReadAllBytes(retained).SequenceEqual(invalid));
+    Req(Engine.Read(Engine.StorePath)[0].Password==m.Password);
+    Engine.Home=tmp;
+    var dup=m.Copy();dup.Host="9.9.9.9";
+    MustFail(()=>Engine.Save(file,new List<Machine>{m,dup}));
+    dup.Id=Guid.NewGuid().ToString("N");
+    Req(Engine.Merge(table,new List<Machine>{dup}).Count==1);
+    dup.Name="另一个节点";dup.State="已部署";
+    var joined=Engine.Merge(table,new List<Machine>{dup});
+    Req(joined.Count==2&&joined[1].HasProfile&&!joined[1].Ready&&dup.Ready);
+    dup.Eligible=true;dup.State="检查通过";dup.Pin="";
+    Engine.Save(file,new List<Machine>{dup});
+    var reopened=Engine.Read(file)[0];
+    Req(!reopened.Eligible&&reopened.State=="待检查");
+    var forged=m.Copy();forged.Pin+="\n";MustFail(()=>Engine.Validate(forged));
+    forged=m.Copy();forged.Password+="\n";MustFail(()=>Engine.Validate(forged));
+    var k=m.Password;var pin=m.Pin;
+    var old=new[]{new{m.Name,m.Host,m.Id,m.Pin,m.Password,m.Port,m.Ssh,State="已部署"}};
+    var bytes=Encoding.UTF8.GetBytes("YZ1\n"+new JavaScriptSerializer().Serialize(old));
+    File.WriteAllBytes(file,ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));
+    var migrated=Engine.Read(file).Single();
+    Req(!migrated.Lightsail&&Engine.Destination(migrated).StartsWith("root@"));
+    var aws=m.Copy();aws.Lightsail=true;
+    Engine.Save(file,new List<Machine>{aws});
+    var restoredAws=Engine.Read(file).Single();
+    Req(Engine.Destination(restoredAws).StartsWith("admin@")&&Engine.Destination(restoredAws).Contains("sudo -n")&&Engine.Destination(restoredAws).Contains("$SSH_CONNECTION"));
+    Engine.AcceptReply(restoredAws,"check","absent","",0);
+    Req(Engine.ForgetMissing(restoredAws).Lightsail);
+    Req(migrated.Ready&&!migrated.Pending&&!migrated.Missing&&migrated.Password==k);
+    var unbound=m.Copy();unbound.Pin="";unbound.Speed="old";unbound.Eligible=true;
+    var changed=unbound.Copy();changed.Host="8.8.8.8";
+    var start=new List<Machine>{unbound};
+    var updated=Engine.Upsert(start,unbound,changed).Single();
+    Req(updated.Host==changed.Host&&updated.Id!=unbound.Id&&updated.Password!=k&&!updated.Eligible&&updated.Speed=="");
+    Req(start.Single().Id==m.Id);
+    unbound.Pending=true;
+    MustFail(()=>Engine.Upsert(start,unbound,changed));
+    Engine.Save(file,start);var pending=Engine.Read(file).Single();
+    Req(pending.Pending&&!pending.Eligible&&pending.State=="需检查");
+    MustFail(()=>Engine.AcceptReply(pending,"install","ready",pin,255));
+    Req(pending.Pending&&!pending.HasProfile);
+    var recovered=pending.Copy();
+    Engine.AcceptReply(recovered,"check","attention",pin,0);
+    Req(!recovered.Ready&&recovered.HasProfile&&!recovered.Pending);
+    Engine.AcceptReply(recovered,"repair","ready",pin,0);Req(recovered.Ready);
+    Engine.AcceptReply(pending,"check","eligible","",0);
+    Req(pending.Eligible&&!pending.Pending);
+    var gone=m.Copy();MustFail(()=>Engine.ForgetMissing(gone));
+    MustFail(()=>Engine.AcceptReply(gone,"check","attention",pin,0));
+    Engine.AcceptReply(gone,"check","absent","",0);
+    Req(gone.HasProfile&&gone.Missing&&!gone.Ready);
+    MustFail(()=>Engine.Profile(gone,false,7890));
+    Engine.Save(file,new List<Machine>{gone});
+    var again=Engine.Read(file).Single();Req(!again.Missing&&again.HasProfile&&again.State=="需检查");
+    MustFail(()=>Engine.ForgetMissing(again));
+    var reset=Engine.ForgetMissing(gone);
+    Req(reset.Host==gone.Host&&reset.Port==gone.Port&&reset.Id!=gone.Id&&reset.Password!=k&&!reset.HasProfile&&gone.Password==k);
+    Console.WriteLine("Previous backup schema, editing, pending install and lost receipt recovery OK");
+    MustFail(()=>Engine.AcceptReply(m,"remove","removed","",255));
+    MustFail(()=>Engine.AcceptReply(m,"check","ready",new string('a',64),0));
+    MustFail(()=>Engine.AcceptReply(m,"repair","removed","",0));
+    MustFail(()=>Engine.AcceptReply(m,"check","eligible","",0));
+    Req(m.Password==k&&m.Pin==pin);
+    var active=m.Copy();active.Pin="";
+    Engine.AcceptReply(active,"check","eligible","",0);Req(active.Eligible);
+    Engine.AcceptReply(active,"install","ready",pin,0);Req(active.Ready&&!active.Eligible);
+    Engine.AcceptReply(active,"remove","removed","",0);Req(!active.HasProfile&&active.Password!=k);
+    foreach(string op in new[]{"check","repair","remove","install"}){
+       var request=m.Copy();if(op=="check"||op=="install")request.Pin="";
+       request.Eligible=op=="install";
+       var output=new List<string>();
+       bool saved=false;
+       Engine.Exchange(Fake(op),request,op,output.Add,()=>Engine.MarkForCheck(request,op,()=>{
+          Engine.Save(file,new List<Machine>{request});saved=true;
+       }));
+       Req(output.Contains("模拟通信成功")&&saved==(op!="check"));
+       if(saved){
+          var durable=Engine.Read(file).Single();
+          Req(!durable.Ready&&durable.Pending==(op=="install")&&durable.State=="需检查");
+       }
+       Req(op=="check"?request.Eligible:op=="remove"?!request.HasProfile:request.Ready);
+       request=m.Copy();if(op=="check"||op=="install")request.Pin="";
+       request.Pending=op=="install";
+       var script=Engine.Payload(request,op);
+       Req(script.Contains(m.Password)==(op=="install"));
+       Req(File.ReadAllText(Path.Combine(root,"dummy-"+op+".py"),new UTF8Encoding(false,true))==script+"\n");
+    }
+    foreach(string mode in new[]{"duplicate","nonzero","truncated","error"}){
+       var trial=m.Copy();trial.Pin="";trial.State="待检查";
+       MustFail(()=>Engine.Exchange(Fake(mode),trial,"install",s=>{},()=>trial.Pending=true));
+       Req(trial.Pending&&!trial.HasProfile);
+    }
+    bool sent=false;
+    MustFail(()=>Engine.Exchange(new ProcessStartInfo(Path.Combine(root,"does-not-exist.exe")),m,"install",s=>{},()=>sent=true));
+    Req(!sent);
+    var protect=m.Copy();
+    MustFail(()=>Engine.MarkForCheck(protect,"remove",()=>{throw new IOException();}));
+    Req(protect.Ready&&!protect.Pending&&protect.Password==k);
+    Console.WriteLine("Local stdin/stdout exchange, UTF-8, duplicate response, failure and interrupted output OK");
+    MustFail(()=>Engine.Payload(m,"unknown"));
+    MustFail(()=>Engine.Payload(Machine.Example(),"install"));
+    Console.WriteLine("Backup recovery, merging, state transitions, credential scope OK");
+ }
+ static void Snap(string s,int width=1110,int height=740){
+    ui.Measure(new Size(width,height));ui.Arrange(new Rect(0,0,width,height));ui.UpdateLayout();
+    var image=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+    image.Render(ui);
+    var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(image));
+    using(var f=File.Create(Path.Combine(root,s+".png")))enc.Save(f);
+ }
+ static void Pump(){
+    var frame=new DispatcherFrame();var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(1860)};
+    timer.Tick+=delegate{timer.Stop();frame.Continue=false;};timer.Start();Dispatcher.PushFrame(frame);
+ }
+ static void Run(Machine m,string op){
+    window.Detail(m);
+    typeof(Shell).GetMethod("Run",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{m,op});
+    Pump();
+ }
+ static ProcessStartInfo Fake(string op){
+    return new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--fixture "+op){WorkingDirectory=root,CreateNoWindow=true};
+ }
+ static int Fixture(string op){
+    using(var b=new MemoryStream()){
+       Console.OpenStandardInput().CopyTo(b);
+       if(b.Length==0)return 2;
+       if(new[]{"check","install","repair","remove"}.Contains(op))
+          File.WriteAllBytes(Path.Combine(root,"dummy-"+op+".py"),b.ToArray());
+    }
+    using(var w=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
+       w.WriteLine("Test banner");w.WriteLine("YZ1|check|模拟通信成功");
+       string done=op=="check"?"YZ1|eligible|OK":op=="remove"?"YZ1|removed|OK":"YZ1|ready|"+new string('f',64);
+       if(op=="duplicate")w.WriteLine(done);
+       if(op=="error")w.WriteLine("YZ1|error|中断");
+       w.WriteLine(op=="truncated"?"YZ1|ready|0123":done);
+    }
+    return op=="nonzero"?255:0;
+ }
+ [STAThread] public static int Main(string[] args){
+  try{
+   root=AppDomain.CurrentDomain.BaseDirectory;
+   if(args.Length==2&&args[0]=="--fixture")return Fixture(args[1]);
+   Engine.Home=Path.Combine(root,"sandbox");
+   var m=Machine.New();m.Name="隔离验证";m.Pin=new string('f',64);m.Host="1.1.1.1";m.State="已部署";
+   string home=Engine.StorePath;
+   Engine.Save(home,new List<Machine>{m,Machine.Example()});
+   Req(!File.ReadAllText(home).Contains(m.Password));var l=Engine.Read(home);Req(l.Count==1&&l[0].Password==m.Password);
+   Engine.Save(home,l);Req(Engine.Read(home).Count==1);
+   File.WriteAllText(Path.Combine(root,"dummy.yaml"),Engine.Profile(m,false,7890));
+   var full=Engine.Profile(m,false,7890);
+   Req(full.Contains("https://223.5.5.5/dns-query#DIRECT")&&full.Contains("'system'")&&full.Contains("GEOSITE,CN,DIRECT")&&full.Contains("MATCH,海外"));
+   File.WriteAllText(Path.Combine(root,"dummy-run.py"),Engine.Payload(m,"check"));
+   File.WriteAllText(Path.Combine(root,"dummy-test.yaml"),Engine.Profile(m,true,42989));
+   TestData(m);
+   foreach(string host in new[]{"127.0.0.1","10.1.2.3",";echo","192.0.2.1"," 1.2.3.4","-oProxyCommand=abc","0.0.0.0","300.1.2.3"}){
+     m.Host=host;bool failed=false;try{Engine.Validate(m);}catch{failed=true;}Req(failed);
+   }
+   Console.WriteLine("DPAPI, template, input validation OK");
+   var app=new Application();System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+   window=new Shell(true);ui=(FrameworkElement)window.Content;window.Content=null;
+   Snap("home");Snap("small",925,615);
+   var lost=l[0].Copy();Engine.AcceptReply(lost,"check","absent","",0);
+   window.Detail(lost);Snap("missing",925,635);
+   window.ServersTest();Snap("servers");
+   window.EditTest();Snap("new");
+   window.Help();Snap("guide");
+   window.Backup();Snap("backup");
+   window.SpeedPage();Snap("speed");
+   var demo=Machine.Example();
+   window.Detail(demo);Snap("detail");
+   Run(demo,"check");Req(demo.Eligible);
+   Run(demo,"install");Req(demo.Ready);Snap("deployed");Snap("deployed-small",920,620);
+   typeof(Shell).GetMethod("Measure",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{demo});
+   Pump();Req(demo.Speed=="3.20 MB/s");
+   Run(demo,"repair");Req(demo.Ready);
+   Run(demo,"remove");Req(!demo.Ready&&!demo.Eligible);
+   Req(demo.Speed=="");
+   Req(Engine.Read(home).Count==1);
+   Console.WriteLine("Render + simulated check/install/repair/remove OK");
+   return 0;
+  }catch(Exception e){for(Exception ex=e;ex!=null;ex=ex.InnerException){Console.WriteLine(ex.GetType().FullName);try{Console.WriteLine(ex.Message);}catch{}try{Console.WriteLine(ex.StackTrace);}catch{}}return 1;}
+ }
+}
+static class Util {
+ public static void ServersTest(this Shell w){typeof(Shell).GetMethod("Servers",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(w,null);}
+ public static void EditTest(this Shell w){typeof(Shell).GetMethod("Edit",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(w,new object[]{null});}
+}
+}
