@@ -14,7 +14,7 @@ namespace YunZhan {
 public partial class Shell {
 
     static readonly Dictionary<string,string> verbs=new Dictionary<string,string>{
-        {"check","检查"},{"install","部署"},{"start","启动"},{"stop","停止"},{"restart","重启"},{"repair","检查并修复"},{"remove","卸载"}};
+        {"check","检查"},{"install","部署"},{"start","启动"},{"stop","停止"},{"restart","重启"},{"upgrade","更新内核"},{"repair","检查并修复"},{"remove","卸载"}};
     static string Mode(bool wide){return wide?"动态 IP · 允许任意 IPv4 来源":"固定 IP · 仅允许当前 SSH 来源";}
     public void Deploy(Machine root,Machine only=null){
         Page("我的服务器","部署协议",root.Name+"    /    "+(root.Demo?"离线模拟":"先检查，确认后才写入服务器"));
@@ -83,6 +83,7 @@ public partial class Shell {
             var wide=Option("动态 IP 模式",n.DynamicIp);
             Add(Card(V(Heading("维护","启停只影响当前服务，停止后重启主机仍可能自动启动。"),
                 Pad(Actions(Lite("启动",()=>run("start")),Lite("停止",()=>run("stop")),Lite("重启",()=>run("restart")),
+                    n.Ready&&!n.Demo?Lite("更新内核",()=>run("upgrade")):null,
                     Btn("卸载节点",()=>run("remove"),"#FFF1F0","#BB3940")),0,10),
                 Pad(Split(wide,Lite("检查并修复",()=>RunGroup(root,new List<Machine>{n},"repair",wide.IsChecked==true))),0,12),
                 Pad(T("修复会按当前选择更新访问范围并重启服务。动态模式允许任意 IPv4 来源。",12,Muted),0,8))),12);
@@ -116,6 +117,7 @@ public partial class Shell {
         string text=root.Name+"   "+root.Host+"\n\n"+String.Join("\n",rows.Select(n=>n.Label+"   "+n.Net+" "+n.Port+
             (wide.HasValue?"   "+Mode(wide.Value):"")));
         if(op=="install")text+="\n\n仅限空白或已有本机云栈节点的专用主机。将复用已核验的同版 sing-box，或下载并校验内核，写入独立目录、开机服务和防火墙规则。";
+        if(op=="upgrade")text+="\n\n将核对 sing-box 版本，已是 1.14.10 时跳过。只更新更早的稳定版，先校验下载包和现有配置，再重启所选协议。健康检查失败会尝试恢复旧内核。请先保留主机快照。";
         if(op=="repair")text+="\n\n将重新设置访问范围并重启所选服务。";
         if(wide.HasValue)text+="\n云防火墙不会自动更改。动态模式扩大公网访问范围。";
         if(op=="remove")text+="\n\n将删除所选服务、密钥及其规则。导出的旧配置将失效，无法通过恢复备份撤销。";
@@ -144,7 +146,7 @@ public partial class Shell {
                 try{
                     await Execute(batch,root,n,op=="install"?"check":op,op=="install"?null:wide,echo);
                     if(op=="install")Engine.Check(n.Eligible,"已有服务，请先核对档案。");
-                    passed.Add(n);status.Text=n.State;
+                    passed.Add(n);status.Text=op=="upgrade"?n.Note:n.State;
                 }catch(Exception ex){
                     echo(ex.Message);failed.Add(n);if(!root.Demo)n.State="需检查";n.Eligible=false;
                 }

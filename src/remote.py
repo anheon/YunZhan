@@ -42,12 +42,12 @@ def out(*args):
     return call(*args).stdout.decode('utf-8','replace').strip()
 def valid(data):
     need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
-    need(data['act'] in ['check','install','repair','remove','start','stop','restart','stats'],'未知操作')
+    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats'],'未知操作')
     need(type(data['port']) is int and 1024<=data['port']<=65535,'服务端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
     if data['act']=='install':
         need(re.fullmatch('[a-f0-9]{64}',data['key']) and sha(data['key'].encode())==data['proof'],'部署凭据不匹配')
-    if data['act'] in ('repair','remove','start','stop','restart'):
+    if data['act'] in ('repair','remove','start','stop','restart','upgrade'):
         need(re.fullmatch('[a-f0-9]{64}',data.get('pin','')),'本机没有可信证书记录，请重新检查')
 def sha(data):return hashlib.sha256(data).hexdigest()
 ASSETS=('sing-box','config.json','cert.pem','peer','firewall')
@@ -389,24 +389,121 @@ def erase(data):
         (ROOT/f).unlink(missing_ok=True)
     ROOT.rmdir()
     call('systemctl','daemon-reload')
+def download_core(tmp,machine,expected):
+    name='sing-box-'+VERSION+'-linux-'+machine
+    say('fetch','下载官方 sing-box '+VERSION+' 并校验 SHA-256')
+    call('curl','-q','--proto','=https','--proto-redir','=https','-fsSL','--max-time','145','--retry','1','--max-filesize','65000000','-o',tmp/'release.tgz','https://github.com/SagerNet/sing-box/releases/download/v'+VERSION+'/'+name+'.tar.gz',seconds=310)
+    with (tmp/'release.tgz').open('rb') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==expected,'发布包校验值不匹配，已停止')
+    with (tmp/'sing-box').open('xb') as f:
+        p=subprocess.run(['tar','-xOzf',str(tmp/'release.tgz'),name+'/sing-box'],stdout=f,stderr=subprocess.PIPE,timeout=45)
+        need(p.returncode==0,'发布包无法解压')
+    (tmp/'sing-box').chmod(0o755)
+
+def core_version(path):
+    match=re.match(r'sing-box version (\d+\.\d+\.\d+)(?:\n|$)',out(path,'version'))
+    need(match,'无法确认稳定版内核版本，请手动核对')
+    return match[1]
+
+def core_source(tmp,machine,digest,exclude=None):
+    reuse={'archive':digest}
+    if REQUEST.get('siblings'):siblings(reuse)
+    source=reuse.get('source')
+    if source and not (exclude and source.samefile(exclude)):
+        say('fetch','复用已核验的同机 sing-box '+VERSION)
+        return source,reuse['digest']
+    download_core(tmp,machine,digest)
+    return None,None
+
+def upgrade(data,peer,arch,free):
+    exe=ROOT/'sing-box'
+    owner=ROOT/'owner.json'
+    previous=owner.read_bytes()
+    old=json.loads(previous)
+    current=(ROOT/'peer').read_text().strip()
+    need(current in (peer,'dynamic'),'来源已变化，请先核对白名单')
+    need(healthy(data),'当前节点未正常运行，请先检查并启动')
+    recovery=ROOT.parent/('.'+ROOT.name+'-recovery')
+    need(not os.path.lexists(recovery),'发现上次更新的恢复目录，请先手动核对')
+    announce()
+    version=core_version(exe)
+    def number(v):return tuple(map(int,v.split('.')))
+    need(number(version)<=number(VERSION),'现有版本较新，已拒绝降级')
+    if version==VERSION:
+        say('check','已是 sing-box '+VERSION+'，未重启服务')
+    else:
+        need(free>=350,'更新内核至少需要 350 MB 可用磁盘')
+        machine,digest=PACKAGES[arch]
+        with tempfile.TemporaryDirectory(dir=ROOT.parent,prefix='.yz-update-') as scratch:
+            tmp=Path(scratch)
+            candidate=tmp/'sing-box'
+            shared,expected=core_source(tmp,machine,digest,exe)
+            source=shared or candidate
+            need(core_version(source)==VERSION,'新内核版本不符')
+            call(source,'check','-c',ROOT/'config.json')
+            new=json.loads(previous)
+            new['archive_sha256']=digest
+            with source.open('rb') as f:new['files']['sing-box']=hashlib.file_digest(f,'sha256').hexdigest()
+            if shared:need(new['files']['sing-box']==expected,'同机内核发生变化')
+            updated=json.dumps(new).encode()
+            def unchanged():
+                need(own(data) and owner.read_bytes()==previous and healthy(data),'服务已变化，已暂停更新')
+            unchanged()
+            # Copy, never write through the old inode. Other protocols may still use it.
+            backup=tmp/'backup'
+            backup.mkdir(mode=0o700)
+            save(backup/'owner.json',previous)
+            save(backup/'restore.json',previous)
+            rollback=backup/'sing-box'
+            shutil.copyfile(exe,rollback)
+            rollback.chmod(0o755)
+            with rollback.open('rb') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==old['files']['sing-box'],'旧内核备份校验失败')
+            unchanged()
+            if shared:os.link(shared,candidate,follow_symlinks=False)
+            backup.rename(recovery)
+            saved=recovery/'sing-box'
+            def cleanup():
+                saved.unlink(missing_ok=True)
+                (recovery/'restore.json').unlink(missing_ok=True)
+                (recovery/'owner.json').unlink()
+                recovery.rmdir()
+            try:
+                say('start','更新 sing-box '+version+' → '+VERSION+'，重启所选协议')
+                os.replace(candidate,exe)
+                replace_file(owner,updated)
+                need(own(data) and owner.read_bytes()==updated,'更新清单核对失败')
+                call('systemctl','restart',SERVICE)
+                need(healthy(data) and certificate()==data['pin'],'更新后健康检查失败')
+            except BaseException as error:
+                rollback_notice('更新未完成，正在核对并恢复旧内核')
+                try:
+                    need(owner.read_bytes() in (previous,updated),'清单已变化')
+                    observed=inventory(ROOT)
+                    need(observed==new['files'] or observed==old['files'],'节点文件已变化')
+                    need(own(data,observed),'节点归属已变化')
+                    if not candidate.exists():
+                        with saved.open('rb') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==old['files']['sing-box'],'备份已变化')
+                        # Stage both files before the upgrade. Rollback needs no new file allocation.
+                        meta=recovery/'restore.json'
+                        need(meta.read_bytes()==previous,'清单备份已变化')
+                        os.replace(saved,exe)
+                        os.replace(meta,owner)
+                        need(own(data),'恢复后文件核对失败')
+                        call('systemctl','restart',SERVICE)
+                    need(healthy(data) and certificate()==data['pin'],'恢复后未通过检查')
+                except BaseException:
+                    raise Failure('自动恢复未完成，已保留 '+str(recovery)+'，请手动核对') from error
+                cleanup()
+                raise Failure('更新失败，已核对旧内核和服务，原版本为 '+version) from error
+            cleanup()
+            say('check','已更新至 sing-box '+VERSION)
+    say('access','dynamic' if current=='dynamic' else 'fixed')
+    say('ready',data['pin'])
+
 def deploy(data,peer,arch,mode):
     machine,expected=PACKAGES[arch]
     with tempfile.TemporaryDirectory(dir='/opt',prefix='.yz-') as scratch:
         tmp=Path(scratch)
-        reuse={'archive':expected}
-        if REQUEST.get('siblings'):siblings(reuse)
-        source=reuse.get('source')
-        if source:
-            say('fetch','复用已核验的同机 sing-box '+VERSION)
-        else:
-            name='sing-box-'+VERSION+'-linux-'+machine
-            say('fetch','下载官方 sing-box '+VERSION+' 并校验 SHA-256')
-            call('curl','-q','--proto','=https','--proto-redir','=https','-fsSL','--max-time','145','--retry','1','--max-filesize','65000000','-o',tmp/'release.tgz','https://github.com/SagerNet/sing-box/releases/download/v'+VERSION+'/'+name+'.tar.gz',seconds=310)
-            with (tmp/'release.tgz').open('rb') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==expected,'发布包校验值不匹配，已停止')
-            with (tmp/'sing-box').open('xb') as f:
-                p=subprocess.run(['tar','-xOzf',str(tmp/'release.tgz'),name+'/sing-box'],stdout=f,stderr=subprocess.PIPE,timeout=45)
-                need(p.returncode==0,'发布包无法解压')
-            (tmp/'sing-box').chmod(0o755)
+        source,binary_hash=core_source(tmp,machine,expected)
         say('config','生成专属证书，检查服务端配置')
         call('openssl','req','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-x509','-nodes','-days','1095','-subj','/CN=yunzhan.invalid','-addext','subjectAltName=DNS:yunzhan.invalid','-addext','basicConstraints=critical,CA:FALSE','-keyout',tmp/'key','-out',tmp/'cert.pem')
         save(tmp/'config.json',json.dumps(server(data,peer,(tmp/'cert.pem').read_text(),(tmp/'key').read_text())))
@@ -433,7 +530,7 @@ def deploy(data,peer,arch,mode):
                     (tmp/f).rename(ROOT/f)
                 created.append(ROOT/f)
             if source:
-                need(manifest['sing-box']==reuse['digest'] and inventory(ROOT)==manifest,'复用内核已变化，取消部署')
+                need(manifest['sing-box']==binary_hash and inventory(ROOT)==manifest,'复用内核已变化，取消部署')
             save(UNIT,unit_text(),0o644)
             ours=True
             call('systemctl','daemon-reload')
@@ -538,8 +635,11 @@ def main(data):
 def manage(data,peer,target,arch,ram,free):
     managed=own(data)
     if managed:
-        if data['act'] in ('repair','remove','start','stop','restart'):
+        if data['act'] in ('repair','remove','start','stop','restart','upgrade'):
             need(certificate()==data['pin'],'与原节点证书指纹不符，未执行维护')
+        if data['act']=='upgrade':
+            upgrade(data,peer,arch,free)
+            return
         if data['act'] in ('start','restart'):
             need((ROOT/'peer').read_text().strip() in ('dynamic',peer),'来源已变化，请检查并修复')
         if data['act'] in ('stop','start','restart'):
@@ -594,12 +694,12 @@ def monitor():
     uptime=int(float(Path('/proc/uptime').read_text().split()[0]))
     connections=len(out('ss','-Htn','state','established').splitlines())
     for name in KINDS:
-        props=call('systemctl','show','--property=ActiveState,IPIngressBytes,IPEgressBytes,InvocationID','yunzhan-'+name+'.service',ok=False).stdout.decode('utf-8','replace')
+        props=call('systemctl','show','--property=ActiveState,IPIngressBytes,IPEgressBytes,InvocationID,MemoryCurrent,NRestarts','yunzhan-'+name+'.service',ok=False).stdout.decode('utf-8','replace')
         props=dict(line.split('=',1) for line in props.splitlines() if '=' in line)
         def count(key):
             v=props.get(key,'')
             return int(v) if v.isdecimal() and int(v)<2**63 else -1
-        say('unit',','.join(map(str,[name,props.get('ActiveState','unknown'),count('IPIngressBytes'),count('IPEgressBytes'),props.get('InvocationID','')])))
+        say('unit',','.join(map(str,[name,props.get('ActiveState','unknown'),count('IPIngressBytes'),count('IPEgressBytes'),props.get('InvocationID',''),count('MemoryCurrent'),count('NRestarts')])))
     time.sleep(.25)
     end,now=cpu()
     say('sample',','.join(map(str,[round(100-100*(now-idle)/max(1,end-start)),

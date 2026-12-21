@@ -175,7 +175,7 @@ rules:
    return Script().Replace("__REQUEST_JSON__",Request(m,op));
  }
  static string Request(Machine m,string op){
-   Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","stats"}.Contains(op),"未知操作。");
+   Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats"}.Contains(op),"未知操作。");
    string proof;
    using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
    var data=new {kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=(m.RequestedDynamic??m.DynamicIp)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0};
@@ -189,7 +189,7 @@ rules:
     if(result=="stopped"&&(op=="stop"||op=="check")&&m.HasProfile&&m.Pin==value){
         m.State="已停止";m.Pending=false;return;
     }
-    if(result=="ready"&&(op=="install"||op=="repair"||op=="check"||op=="start"||op=="restart")&&Regex.IsMatch(value??"",@"\A[a-f0-9]{64}\z")){
+    if(result=="ready"&&(op=="install"||op=="repair"||op=="check"||op=="start"||op=="restart"||op=="upgrade")&&Regex.IsMatch(value??"",@"\A[a-f0-9]{64}\z")){
         Check(!m.HasProfile||m.Pin==value,"证书指纹已变化，请先核实。已保留原档案。");
         m.Pin=value;m.State="已部署";m.Eligible=m.Missing=m.Pending=false;return;
     }
@@ -206,7 +206,7 @@ rules:
     throw new InvalidDataException("没有收到与本次操作匹配的结果，请重新检查。");
  }
  internal static void MarkForCheck(Machine m,string op,Action persist){
-    Check(new[]{"install","repair","remove","start","stop","restart"}.Contains(op),"操作无效。");
+    Check(new[]{"install","repair","remove","start","stop","restart","upgrade"}.Contains(op),"操作无效。");
     var prior=m.Copy();
     m.Pending=op=="install";m.State="需检查";m.Eligible=false;
     try{persist();}catch{m.Pending=prior.Pending;m.State=prior.State;m.Eligible=prior.Eligible;throw;}
@@ -219,6 +219,7 @@ rules:
  }
  static void Authorize(Machine m,string op){
     Validate(m);
+    Check(op!="upgrade"||m.Ready,"请先检查并启动节点。");
     Check(op!="install"||(m.Eligible&&!m.HasProfile&&!m.Pending),"请先检查服务器。");
     Check(op=="check"||op=="install"||op=="stats"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
  }

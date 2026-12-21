@@ -176,6 +176,14 @@ public class Test {
             MustFail(()=>batch.Run(item,"check",x=>{},()=>{}));
         }
     }
+    var updating=m.Copy();
+    var trusted=updating.Pin;
+    Engine.MarkForCheck(updating,"upgrade",()=>{});
+    Req(!updating.Ready&&!updating.Pending);
+    Req(!Engine.Payload(updating,"upgrade").Contains(updating.Password));
+    MustFail(()=>Engine.AcceptReply(updating,"upgrade","ready",new string('0',64),0));
+    Engine.AcceptReply(updating,"upgrade","ready",trusted,0);
+    Req(updating.Ready);
     Console.WriteLine("Backup recovery, merging, state transitions, credential scope OK");
  }
  static void TestV2(){
@@ -221,6 +229,17 @@ public class Test {
         Req(a.Delta==75&&a.Down==10&&a.Sent==5&&db.Total(k)==75&&db.Total(k+"-hy2")==12);
         a.At+=5;a.Boot="B";a.Rx=0;a.Tx=0;a.Delta=-1;db.Record(k,a);
         Req(db.Series(k,1,20).Count==3&&db.Last(k).Boot=="B");
+        var first=db.Series(k,1,20);
+        Req(first[0][4]==null&&first[1][4]=="10"&&first[2][4]==null);
+        Req(db.Series(k,60,20).Single()[4]=="10");
+        a.At+=5;db.Record(k,a);
+        Req(db.Series(k,60,20).Single()[4]=="5");
+        a.At+=610;a.Rx+=6000;db.Record(k,a);
+        Req(!a.RateKnown&&db.Series(k,60,1).Single()[4]==null);
+        var empty=Sample.Parse(new[]{"unit:hy2,active,-1,-1,a,9850000,0","unit:wg,inactive,-1,-1,,-1,-1","unit:vless,inactive,-1,-1,","unit:anytls,inactive,-1,-1,","sample:10,30,40,100,200,40,2,C"});
+        Req(empty.Memory["hy2"]==9850000&&!empty.Bytes.ContainsKey("hy2")&&empty.Restarts["hy2"]==0&&!empty.Memory.ContainsKey("wg"));
+        MustFail(()=>Sample.Parse(new[]{"unit:hy2,active,10,5,a","unit:wg,inactive,-1,-1,","unit:vless,inactive,-1,-1,","unit:anytls,inactive,-1,-1,","sample:110,30,40,100,200,40,2,A"}));
+        Req(db.Csv().Contains(",,"));
         db.Log(k,"测试");Req(db.Recent<string>("log")[0].Contains("测试"));
         db.Trim(new Preferences());db.Clear();Req(db.Last(k)==null);
     }

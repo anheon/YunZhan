@@ -20,6 +20,7 @@ public class Sample {
     public Dictionary<string,string> Units=new Dictionary<string,string>();
     public Dictionary<string,long> Bytes=new Dictionary<string,long>();
     public Dictionary<string,string> Run=new Dictionary<string,string>();
+    public Dictionary<string,long> Memory=new Dictionary<string,long>(),Restarts=new Dictionary<string,long>();
     public long Delta=-1;
     public bool RateKnown;
     public static Sample Parse(IEnumerable<string> lines){
@@ -27,17 +28,25 @@ public class Sample {
         foreach(var line in lines){
             if(line.StartsWith("unit:")){
                 var f=line.Substring(5).Split(',');
-                Engine.Check(f.Length==5&&Machine.Kinds.Contains(f[0]),"服务统计格式不正确");
+                Engine.Check((f.Length==5||f.Length==7)&&Machine.Kinds.Contains(f[0]),"服务统计格式不正确");
                 value.Units.Add(f[0],f[1]);
+                if(f.Length==7){
+                    long mem=long.Parse(f[5]),restarts=long.Parse(f[6]);
+                    if(mem>=0)value.Memory.Add(f[0],mem);
+                    if(restarts>=0)value.Restarts.Add(f[0],restarts);
+                }
                 long a=long.Parse(f[2]),b=long.Parse(f[3]);
                 if(a>=0&&b>=0&&f[4].Length>0){
                     value.Run[f[0]]=f[4];value.Bytes[f[0]]=checked(a+b);
                 }
             }else if(line.StartsWith("sample:")){
                 var f=line.Substring(7).Split(',');
+                Engine.Check(f.Length==8&&value.Boot==null,"监控数据格式不正确");
                 value.Cpu=int.Parse(f[0]);value.Mem=int.Parse(f[1]);value.Disk=int.Parse(f[2]);
                 value.Rx=long.Parse(f[3]);value.Tx=long.Parse(f[4]);value.Up=long.Parse(f[5]);
                 value.Connections=int.Parse(f[6]);value.Boot=f[7];
+                Engine.Check(new[]{value.Cpu,value.Mem,value.Disk}.All(v=>v>=0&&v<=100)
+                    &&value.Rx>=0&&value.Tx>=0&&value.Up>=0&&value.Connections>=0,"监控数据超出范围");
             }
         }
         Engine.Check(!String.IsNullOrEmpty(value.Boot)&&value.Units.Count==4,"监控回执不完整。");
@@ -67,6 +76,9 @@ public class History:IDisposable {
           CREATE INDEX IF NOT EXISTS search ON events(k,id,t);
           CREATE TABLE IF NOT EXISTS trend(id TEXT,step INTEGER,t INTEGER,c INTEGER,m INTEGER,d INTEGER,n INTEGER,rx INTEGER,tx INTEGER,PRIMARY KEY(id,step,t));
           CREATE TABLE IF NOT EXISTS usage(id TEXT,day TEXT,bytes INTEGER,PRIMARY KEY(id,day));");
+        // Legacy buckets have no independent count for valid rate observations.
+        if(!Query("PRAGMA table_info(trend)").Any(r=>r[1]=="rates"))
+            Query("ALTER TABLE trend ADD COLUMN rates INTEGER");
     }
     public void Dispose(){if(db!=IntPtr.Zero){sqlite3_close(db);db=IntPtr.Zero;}}
     // SQL metadata is ASCII. User-provided content only enters as encrypted base64.
@@ -123,8 +135,8 @@ public class History:IDisposable {
                 }
             }
             foreach(int step in new[]{1,60,3600,86400}){
-                Query("INSERT INTO trend VALUES("+Q(id)+","+step+","+s.At/step*step+","+s.Cpu+","+s.Mem+","+s.Disk+",1,"+s.Down+","+s.Sent+") "+
-                "ON CONFLICT(id,step,t) DO UPDATE SET c=c+excluded.c,m=m+excluded.m,d=d+excluded.d,n=n+1,rx=rx+excluded.rx,tx=tx+excluded.tx");
+                Query("INSERT INTO trend VALUES("+Q(id)+","+step+","+s.At/step*step+","+s.Cpu+","+s.Mem+","+s.Disk+",1,"+s.Down+","+s.Sent+","+(s.RateKnown?1:0)+") "+
+                "ON CONFLICT(id,step,t) DO UPDATE SET c=c+excluded.c,m=m+excluded.m,d=d+excluded.d,rates=coalesce(rates,n)+excluded.rates,n=n+1,rx=rx+excluded.rx,tx=tx+excluded.tx");
             }
             Query("DELETE FROM events WHERE k='last' AND id="+Q(id));Add("last",id,s);
             Query("COMMIT");
@@ -138,12 +150,12 @@ public class History:IDisposable {
         return long.Parse(Query("SELECT coalesce(sum(bytes),-1) FROM usage WHERE id="+Q(id)+" AND day>="+Q(month?day.Substring(0,7)+"-01":day))[0][0]);
     }
     public List<string[]> Series(string id,int step,int count){
-        var rows=Query("SELECT t,c/n,m/n,d/n,rx/n,tx/n FROM trend WHERE id="+Q(id)+" AND step="+step+" ORDER BY t DESC LIMIT "+count);
+        var rows=Query("SELECT t,c/n,m/n,d/n,rx/nullif(coalesce(rates,n),0),tx/nullif(coalesce(rates,n),0) FROM trend WHERE id="+Q(id)+" AND step="+step+" ORDER BY t DESC LIMIT "+count);
         rows.Reverse();return rows;
     }
     public string Csv(){
         var result=new StringBuilder("server_id,time_local,interval_s,cpu_pct,memory_pct,disk_pct,rx_Bps,tx_Bps\n");
-        foreach(var r in Query("SELECT id,t,step,c/n,m/n,d/n,rx/n,tx/n FROM trend WHERE step>=60 ORDER BY t")){
+        foreach(var r in Query("SELECT id,t,step,c/n,m/n,d/n,rx/nullif(coalesce(rates,n),0),tx/nullif(coalesce(rates,n),0) FROM trend WHERE step>=60 ORDER BY t")){
             r[1]=Local(long.Parse(r[1]));result.AppendLine(String.Join(",",r));
         }
         result.AppendLine("\nid,day,observed_bytes");
