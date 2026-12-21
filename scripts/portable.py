@@ -26,8 +26,9 @@ SOURCES = """
 .github/workflows/ci.yml CHANGELOG.md CONTRIBUTING.md LICENSE NOTICE.txt
 README.md SECURITY.md THIRD_PARTY.md build.ps1 docs/guide.md docs/preview.png
 docs/testing.md installer/YunZhan.nsi scripts/get-nsis.ps1 scripts/package.ps1
-scripts/portable.py src/Art.xaml src/Engine.cs src/Shell.cs src/YunZhan.ico
+scripts/portable.py scripts/release.py src/Art.xaml src/Engine.cs src/Shell.cs src/YunZhan.ico
 src/icon.ps1 src/remote.py tests/Test.cs tests/installer.ps1 tests/test_remote.py
+tests/test_release.py
 """.split()
 
 
