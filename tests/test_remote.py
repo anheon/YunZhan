@@ -556,4 +556,81 @@ class Remote(unittest.TestCase):
     def test_v2_undeclared_sibling(self):
         self.m['REQUEST']={'siblings':{'../bad':'x'}}
         with self.assertRaises(self.m['Failure']):self.m['siblings']()
+    def test_changed_source_is_reported_read_only(self):
+        self.runstep('install')
+        current=self.m['ROOT']/'peer'
+        old=current.read_bytes()
+        capture=io.StringIO()
+        self.m['isup']=lambda:True
+        self.req.update(act='check',kind='hy2',pin='a'*64)
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.8.8 12000 1.2.3.4 22'}):
+            with contextlib.redirect_stdout(capture),self.assertRaises(self.m['Failure']):
+                self.m['main'](self.req)
+        self.assertIn('YZ1|source|changed',capture.getvalue())
+        self.assertEqual(old,current.read_bytes())
+    def test_batch_requests_are_separate(self):
+        seen=[]
+        def run(data):
+            seen.append((self.m['KIND'],self.m['NET'],self.m['SERVICE'],len(self.m['sibling_tables'])))
+            self.m['sibling_tables'].add('yz_wg')
+            if data['kind']=='wg':raise self.m['Failure']('fail')
+        self.m['main']=run
+        stream=io.BytesIO(b'{"kind":"wg"}\n{"kind":"anytls"}\n')
+        capture=io.StringIO()
+        with contextlib.redirect_stdout(capture):self.m['batch'](stream)
+        self.assertEqual(seen,[('wg','udp','yunzhan-wg.service',0),('anytls','tcp','yunzhan-anytls.service',0)])
+        self.assertEqual(capture.getvalue().splitlines(),['YZ1|error|fail','YZ1|end|1','YZ1|end|2'])
+    def test_incomplete_or_invalid_request(self):
+        self.m['main']=lambda data:self.fail('bad request executed')
+        for msg in [b'{"kind":"wg"}',b'{"kind":"../wg"}\n',b' '*16384+b'\n']:
+            with self.assertRaises(self.m['Failure']):self.m['batch'](io.BytesIO(msg))
+    def second_node(self,archive=None):
+        self.m['protected_core']=lambda st:True  # NTFS has no POSIX mode/uid
+        self.m.update(ROOT=self.d/'yunzhan-hy2',UNIT=self.d/'yunzhan-hy2.service')
+        self.runstep('install')
+        old=self.m['ROOT']
+        if archive:
+            path=old/'owner.json'
+            obj=json.loads(path.read_text())
+            obj['archive_sha256']=archive
+            path.write_text(json.dumps(obj))
+        self.req.update(siblings={'hy2':self.req['proof']},port=9443,kind='anytls')
+        self.m['select_protocol'](self.req)
+        self.m.update(ROOT=self.d/'yunzhan-anytls',UNIT=self.d/'yunzhan-anytls.service')
+        self.calls.clear()
+        return old
+    def test_share_core_then_remove(self):
+        old=self.second_node()
+        self.runstep('install')
+        self.assertNotIn('curl',self.calls)
+        self.assertTrue((old/'sing-box').samefile(self.m['ROOT']/'sing-box'))
+        self.assertFalse((old/'config.json').samefile(self.m['ROOT']/'config.json'))
+        self.runstep('remove')
+        self.assertEqual((old/'sing-box').read_bytes(),b'FAKE')
+        self.m['inventory'](old)
+    def test_other_core_needs_download(self):
+        old=self.second_node('other')
+        self.runstep('install')
+        self.assertIn('curl',self.calls)
+        self.assertFalse((old/'sing-box').samefile(self.m['ROOT']/'sing-box'))
+    def test_unexpected_links_are_rejected(self):
+        old=self.second_node()
+        self.runstep('install')
+        for name in ['sing-box','config.json']:
+            link=self.d/'stray'
+            os.link(old/name,link)
+            with self.assertRaises(self.m['Failure']):self.m['inventory'](old)
+            link.unlink()
+    def test_undeclared_core_link_is_not_trusted(self):
+        old=self.second_node()
+        self.m['ROOT'].mkdir()
+        os.link(old/'sing-box',self.m['ROOT']/'sing-box')
+        with self.assertRaises(self.m['Failure']):self.m['inventory'](old)
+    def test_rollback_shared_binary(self):
+        old=self.second_node()
+        self.healthy=False
+        with self.assertRaises(self.m['Failure']):self.runstep('install')
+        self.assertFalse(self.m['ROOT'].exists())
+        self.assertEqual((old/'sing-box').stat().st_nlink,1)
+        self.m['inventory'](old)
 if __name__=='__main__':unittest.main(verbosity=2)

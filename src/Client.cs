@@ -107,7 +107,7 @@ public partial class Shell {
             var list=Chosen(selection);
             if(!list[0].Demo){
                 if(!File.Exists(kernel)&&!SelectCore())return;
-                if(!Ask("确认测速","将执行以下内核读取临时配置并访问 Cloudflare。请确认来源可信。\n"+kernel+"\n\n"+info.Text))return;
+                if(!Ask("确认测速","将执行以下内核读取临时配置并访问 Cloudflare。请确认来源可信。固定 IP 节点首次请求失败时，会用已信任的 SSH 密钥只读核对白名单。\n"+kernel+"\n\n"+info.Text))return;
             }
             MeasureBatch(list,level.SelectedIndex,result,log);
         },Blue,White,40,"speed"),root==null||!root.Demo?Lite("选择内核",()=>SelectCore()):null,
@@ -132,7 +132,7 @@ public partial class Shell {
                     status.Text=score.Summary();n.Speed=score.Rate();done.Add(score);
                 }catch(Exception ex){
                     status.Text="未完成 · "+ex.Message;n.Speed="";
-                    score=new Score{Node=n.Id,Title=n.Name+" / "+n.Label+"  未完成",Level=level};
+                    score=new Score{Node=n.Id,Title=n.Name+" / "+n.Label+"  未完成",Level=level,Failure=ex is SourceMismatch?"固定 IP 白名单与当前 SSH 来源不符":"本次测速未完成"};
                 }
                 var db=Db(n);db.Add("test",n.Id,score);db.Log(n.Owner,n.Label+" 测速 "+(score.Success==0?"未完成":score.Summary()));
                 if(!n.Demo)Persist();

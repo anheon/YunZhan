@@ -155,6 +155,27 @@ public class Test {
     Console.WriteLine("Local stdin/stdout exchange, UTF-8, duplicate response, failure and interrupted output OK");
     MustFail(()=>Engine.Payload(m,"unknown"));
     MustFail(()=>Engine.Payload(Machine.Example(),"install"));
+    int opens=0;
+    using(var batch=new Engine.Batch(()=>{opens++;return Fake("batch");})){
+        var item=m.Copy();item.Pin="";item.Eligible=false;
+        MustFail(()=>batch.Run(item,"check",x=>{},()=>{throw new Exception();}));
+        Req(!item.Eligible);
+        batch.Run(item,"check",x=>{},()=>{throw new Exception();});
+        Req(item.Eligible&&opens==1);
+        bool marked=false;
+        batch.Run(item,"install",x=>{},()=>marked=true);
+        Req(marked&&item.Ready&&opens==1);
+        item.Host="8.8.8.8";
+        MustFail(()=>batch.Run(item,"check",x=>{},()=>{}));
+    }
+    foreach(string mode in new[]{"batchWrong","batchEOF"}){
+        var item=m.Copy();item.Pin="";item.Eligible=false;
+        using(var batch=new Engine.Batch(()=>Fake(mode))){
+            MustFail(()=>batch.Run(item,"check",x=>{},()=>{}));
+            Req(!item.Eligible);
+            MustFail(()=>batch.Run(item,"check",x=>{},()=>{}));
+        }
+    }
     Console.WriteLine("Backup recovery, merging, state transitions, credential scope OK");
  }
  static void TestV2(){
@@ -221,6 +242,25 @@ public class Test {
     return new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--fixture "+op){WorkingDirectory=root,CreateNoWindow=true};
  }
  static int Fixture(string op){
+    if(op.StartsWith("batch")){
+       using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8))
+       using(var w=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
+           var script=Engine.Script().Replace("__REQUEST_JSON__","{}")+"\n";
+           var buf=new char[script.Length];
+           if(input.ReadBlock(buf,0,buf.Length)!=buf.Length||new string(buf)!=script)return 3;
+           w.AutoFlush=true;
+           int i=0;string line;
+           while((line=input.ReadLine())!=null){
+               i++;
+               if(op=="batch"&&i==1)w.WriteLine("YZ1|error|first");
+               else if(i==3){w.WriteLine("YZ1|access|fixed");w.WriteLine("YZ1|ready|"+new string('f',64));}
+               else w.WriteLine("YZ1|eligible|OK");
+               if(op=="batchEOF")return 0;
+               w.WriteLine("YZ1|end|"+(op=="batchWrong"?9:i));
+           }
+       }
+       return 0;
+    }
     using(var b=new MemoryStream()){
        Console.OpenStandardInput().CopyTo(b);
        if(b.Length==0)return 2;

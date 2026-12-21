@@ -99,13 +99,13 @@ public partial class Shell {
         }
         n.Eligible=false;
     }
-    async Task Execute(Machine root,Machine n,string op,bool? wide,Action<string> echo){
+    async Task Execute(Engine.Batch batch,Machine root,Machine n,string op,bool? wide,Action<string> echo){
         try{
             if(op=="install"||op=="repair")n.RequestedDynamic=wide;
             if(root.Demo){await Task.Delay(160);Simulate(n,op,wide??n.DynamicIp);}
             else{
                 root.Prepare(n);
-                await Task.Run(()=>Engine.Remote(n,op,msg=>Dispatcher.Invoke(()=>echo(msg)),
+                await Task.Run(()=>batch.Run(n,op,msg=>Dispatcher.Invoke(()=>{if(msg!="source:changed")echo(msg);}),
                     ()=>Dispatcher.Invoke(()=>Engine.MarkForCheck(n,op,Persist))));
                 if(n.OS!="")root.OS=n.OS;
             }
@@ -115,7 +115,7 @@ public partial class Shell {
     string ConfirmText(Machine root,List<Machine> rows,string op,bool? wide){
         string text=root.Name+"   "+root.Host+"\n\n"+String.Join("\n",rows.Select(n=>n.Label+"   "+n.Net+" "+n.Port+
             (wide.HasValue?"   "+Mode(wide.Value):"")));
-        if(op=="install")text+="\n\n仅限空白或已有本机云栈节点的专用主机。将下载并校验 sing-box，写入独立目录、开机服务和防火墙规则。";
+        if(op=="install")text+="\n\n仅限空白或已有本机云栈节点的专用主机。将复用已核验的同版 sing-box，或下载并校验内核，写入独立目录、开机服务和防火墙规则。";
         if(op=="repair")text+="\n\n将重新设置访问范围并重启所选服务。";
         if(wide.HasValue)text+="\n云防火墙不会自动更改。动态模式扩大公网访问范围。";
         if(op=="remove")text+="\n\n将删除所选服务、密钥及其规则。导出的旧配置将失效，无法通过恢复备份撤销。";
@@ -132,6 +132,7 @@ public partial class Shell {
         var bar=new ProgressBar{Minimum=0,Maximum=list.Count,Height=6,Foreground=B(Blue)};
         var logs=V();var failed=new List<Machine>();
         Add(bar);Add(logs,12);Busy(true);
+        var batch=new Engine.Batch();
         try{
             if(!root.Demo&&op!="check")Engine.Snapshot(nodes);
             var passed=new List<Machine>();
@@ -141,7 +142,7 @@ public partial class Shell {
                 n.Note="";
                 Action<string> echo=line=>{status.Text=line;n.Note=(n.Note+"\n"+line).Trim();if(n.Note.Length>3000)n.Note=n.Note.Substring(n.Note.Length-3000);};
                 try{
-                    await Execute(root,n,op=="install"?"check":op,op=="install"?null:wide,echo);
+                    await Execute(batch,root,n,op=="install"?"check":op,op=="install"?null:wide,echo);
                     if(op=="install")Engine.Check(n.Eligible,"已有服务，请先核对档案。");
                     passed.Add(n);status.Text=n.State;
                 }catch(Exception ex){
@@ -157,7 +158,7 @@ public partial class Shell {
                 }else foreach(var n in passed){
                     var status=T(n.Label+"  正在部署",13,Ink,true);Add(status,12);
                     try{
-                        await Execute(root,n,"install",wide,msg=>{status.Text=n.Label+"   "+msg;n.Note=msg;});
+                        await Execute(batch,root,n,"install",wide,msg=>{status.Text=n.Label+"   "+msg;n.Note=msg;});
                         status.Text=n.Label+"   已部署";
                     }catch(Exception ex){
                         failed.Add(n);if(!root.Demo)n.State="需检查";n.Eligible=false;n.Note=ex.Message;status.Text=n.Label+"   "+ex.Message;
@@ -168,6 +169,7 @@ public partial class Shell {
             if(failed.Count>0)Add(Tip("未完成 "+failed.Count+" 项。其他协议保持各自的结果。回执不明时请先检查，确认后再部署。"),12);
         }catch(Exception ex){Add(Tip("已暂停后续操作。"+ex.Message+" 请先备份现有档案。"),12);}
         finally{
+            batch.Dispose();
             Busy(false);
             Add(Actions(Btn("返回管理",()=>Hub(root)),failed.Count>0?Lite("复查失败项",()=>RunGroup(root,failed,"check")):null,
                 root.Instances().Any(n=>n.Ready)?Lite("立即测速",()=>Bench(root)):null,
