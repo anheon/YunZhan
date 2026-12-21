@@ -19,8 +19,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("2.0.0.0")]
-[assembly:AssemblyFileVersion("2.0.0.0")]
+[assembly:AssemblyVersion("2.0.1.0")]
+[assembly:AssemblyFileVersion("2.0.1.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
