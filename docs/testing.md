@@ -3,7 +3,7 @@
 ## 可重复执行的检查
 
 - 在 Windows x64 运行 `.\build.ps1 -Test`，编译程序和独立测试窗口，测试凭据处理、SSH 进程通信、旧档案迁移、四协议演示、SQLite 增量、备份恢复和篡改拒绝。截图与虚拟配置位于 build/test。
-- 随后自动运行 94 项 Python 离线测试，模拟远端命令、模式切换、异常回滚、同机规则和各协议生命周期。不会登录 VPS。
+- 随后自动运行 100 项 Python 离线测试，模拟远端命令、模式切换、异常回滚、同机规则和各协议生命周期。包含端口冲突后的复查、停止状态的访问模式，以及复用同机内核时清单写入失败的恢复测试。不会登录 VPS。
 - 可选运行 python -X utf8 tests/check_cores.py --download。脚本核验固定版本 Windows 官方发布包，在临时目录使用 OpenSSL 生成一次性证书，运行 sing-box check 和 Mihomo -t。也可按顺序传入本机 Mihomo 与 sing-box 路径。它不启动代理或接入服务器。
 - 组合订阅使用 build/test/all.yaml。在测试目录放入可信的 GeoSite 和 Country 数据后，使用 Mihomo 的配置检查模式验证。仅用虚拟凭据。
 - 打包脚本核对内嵌资源、版本和源码包。安装、升级与卸载冒烟测试只在 GitHub 托管的临时 Windows 工作机运行。

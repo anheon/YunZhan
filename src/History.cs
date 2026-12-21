@@ -117,6 +117,13 @@ public class History:IDisposable {
     }
     public Sample Last(string id){return Recent<Sample>("last",id,1).FirstOrDefault();}
     static string Day(long t){return Local(t).Substring(0,10);}
+    internal static long DayStart(long t,TimeZoneInfo zone){
+        var midnight=TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(t),zone).Date;
+        // Some zones skip or repeat midnight. Use the first valid local instant.
+        while(zone.IsInvalidTime(midnight))midnight=midnight.AddMinutes(1);
+        var offset=zone.IsAmbiguousTime(midnight)?zone.GetAmbiguousTimeOffsets(midnight).Max():zone.GetUtcOffset(midnight);
+        return new DateTimeOffset(midnight,offset).ToUnixTimeSeconds();
+    }
     public void Record(string id,Sample s){
         var last=Last(id);
         long dt=last==null?0:s.At-last.At;
@@ -135,7 +142,8 @@ public class History:IDisposable {
                 }
             }
             foreach(int step in new[]{1,60,3600,86400}){
-                Query("INSERT INTO trend VALUES("+Q(id)+","+step+","+s.At/step*step+","+s.Cpu+","+s.Mem+","+s.Disk+",1,"+s.Down+","+s.Sent+","+(s.RateKnown?1:0)+") "+
+                long bucket=step==86400?DayStart(s.At,TimeZoneInfo.Local):s.At/step*step;
+                Query("INSERT INTO trend VALUES("+Q(id)+","+step+","+bucket+","+s.Cpu+","+s.Mem+","+s.Disk+",1,"+s.Down+","+s.Sent+","+(s.RateKnown?1:0)+") "+
                 "ON CONFLICT(id,step,t) DO UPDATE SET c=c+excluded.c,m=m+excluded.m,d=d+excluded.d,rates=coalesce(rates,n)+excluded.rates,n=n+1,rx=rx+excluded.rx,tx=tx+excluded.tx");
             }
             Query("DELETE FROM events WHERE k='last' AND id="+Q(id));Add("last",id,s);

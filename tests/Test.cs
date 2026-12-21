@@ -96,6 +96,26 @@ public class Test {
     MustFail(()=>Engine.AcceptReply(pending,"install","ready",pin,255));
     Req(pending.Pending&&!pending.HasProfile);
     var recovered=pending.Copy();
+    var retry=pending.Copy();
+    MustFail(()=>Engine.Exchange(Fake("notInstalled"),retry,"install",x=>{},()=>{}));
+    MustFail(()=>Engine.Exchange(Fake("conflictingAbsence"),retry,"check",x=>{},()=>{}));
+    MustFail(()=>Engine.AcceptReply(retry,"check","notinstalled","OK",255));
+    MustFail(()=>Engine.AcceptReply(retry,"check","notinstalled","",0));
+    MustFail(()=>Engine.AcceptReply(m,"check","notinstalled","OK",0));
+    Req(retry.Pending&&retry.InUse);
+    Engine.Exchange(Fake("notInstalled"),retry,"check",x=>{},()=>{});
+    Req(!retry.InUse&&!retry.Eligible&&!retry.Missing&&retry.Password==k);
+    MustFail(()=>Engine.AcceptReply(retry,"check","notinstalled","OK",0));
+    var edited=retry.Copy();edited.Port++;
+    Req(Engine.Upsert(new List<Machine>{retry},retry,edited).Single().Port==edited.Port);
+    var stopped=m.Copy();stopped.DynamicIp=false;stopped.Missing=true;
+    Engine.Exchange(Fake("stoppedDynamic"),stopped,"check",x=>{},()=>{});
+    Req(stopped.State=="已停止"&&stopped.DynamicIp&&!stopped.Missing);
+    MustFail(()=>Engine.Exchange(Fake("stoppedWrongPin"),stopped,"check",x=>{},()=>{}));
+    MustFail(()=>Engine.Exchange(Fake("stoppedNoMode"),stopped,"check",x=>{},()=>{}));
+    Req(stopped.DynamicIp);
+    Engine.Exchange(Fake("stoppedFixed"),stopped,"stop",x=>{},()=>{});
+    Req(!stopped.DynamicIp&&!stopped.Ready);
     Engine.AcceptReply(recovered,"check","attention",pin,0);
     Req(!recovered.Ready&&recovered.HasProfile&&!recovered.Pending);
     Engine.AcceptReply(recovered,"repair","ready",pin,0);Req(recovered.Ready);
@@ -186,7 +206,27 @@ public class Test {
     Req(updating.Ready);
     Console.WriteLine("Backup recovery, merging, state transitions, credential scope OK");
  }
+ static void TestDailyTrend(){
+    var east=TimeZoneInfo.CreateCustomTimeZone("UTC+8",TimeSpan.FromHours(8),"East","East");
+    var start=new DateTimeOffset(2026,12,15,0,0,0,TimeSpan.FromHours(8)).ToUnixTimeSeconds();
+    Req(History.DayStart(start+7*3600,east)==start);
+    Req(History.DayStart(start+9*3600,east)==start);
+    Req(History.DayStart(start-1,east)==start-86400);
+    var west=TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+    var spring=new DateTimeOffset(2026,3,8,0,0,0,TimeSpan.FromHours(-8)).ToUnixTimeSeconds();
+    Req(History.DayStart(spring+22*3600,west)==spring);
+    Req(History.DayStart(spring+23*3600,west)==spring+23*3600);
+    using(var db=new History(true)){
+        var midnight=new DateTimeOffset(new DateTime(2026,12,15,0,0,0,DateTimeKind.Local)).ToUnixTimeSeconds();
+        foreach(int h in new[]{-1,0,7,9,23,24})
+            db.Record("daily",new Sample{At=midnight+h*3600,Cpu=h+1,Boot="demo"});
+        var daily=db.Series("daily",86400,10);
+        Req(daily.Count==3&&long.Parse(daily[1][0])==midnight&&daily[1][1]=="10");
+        Req(db.Csv().Contains("daily,"+History.Local(midnight)+",86400,10,"));
+    }
+ }
  static void TestV2(){
+    TestDailyTrend();
     var machine=Machine.New();machine.Host="1.2.3.4";machine.Name="Test Host";
     var list=machine.Instances();var rows=new List<Machine>{machine};
     foreach(var n in list){
@@ -289,7 +329,13 @@ public class Test {
     using(var w=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
        w.WriteLine("Test banner");w.WriteLine("YZ1|check|模拟通信成功");
        string done=op=="check"?"YZ1|eligible|OK":op=="remove"?"YZ1|removed|OK":"YZ1|ready|"+new string('f',64);
-       if(op=="mobile")w.WriteLine("YZ1|access|dynamic");
+       if(op=="notInstalled")done="YZ1|notinstalled|OK";
+       else if(op=="conflictingAbsence"){w.WriteLine("YZ1|access|fixed");done="YZ1|notinstalled|OK";}
+       else if(op.StartsWith("stopped")){
+           done="YZ1|stopped|"+new string(op=="stoppedWrongPin"?'e':'f',64);
+           if(op!="stoppedNoMode")w.WriteLine(op=="stoppedDynamic"?"YZ1|access|dynamic":"YZ1|access|fixed");
+       }
+       else if(op=="mobile")w.WriteLine("YZ1|access|dynamic");
        else if(op=="badAccess")w.WriteLine("YZ1|access|unknown");
        else if(op!="missingAccess"&&op!="check"&&op!="remove")w.WriteLine("YZ1|access|fixed");
        if(op=="duplicate")w.WriteLine(done);

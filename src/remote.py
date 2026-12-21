@@ -53,10 +53,10 @@ def sha(data):return hashlib.sha256(data).hexdigest()
 ASSETS=('sing-box','config.json','cert.pem','peer','firewall')
 def protected_core(st):return st.st_uid==0 and not st.st_mode & 0o022
 
-def shared_binary(p):
+def shared_binary(p,transition=None):
     # Only managed executable paths may share an inode. Configs and secrets never do.
     st=p.stat()
-    if st.st_nlink==1:return True
+    if st.st_nlink==1:return transition is None
     if not 2<=st.st_nlink<=len(KINDS) or not protected_core(st):return False
     count=0
     marker=None
@@ -67,18 +67,25 @@ def shared_binary(p):
         owner=path.parent/'owner.json'
         if not protected_core(path.parent.stat()) or owner.is_symlink() or not owner.is_file():return False
         if not protected_core(owner.stat()) or owner.stat().st_nlink!=1:return False
-        meta=json.loads(owner.read_text())
+        raw=owner.read_bytes()
+        # Only the upgraded link can temporarily have its exact pre-upgrade manifest.
+        if transition and path==p:
+            previous,staged,source=transition
+            need(raw==previous and source.samefile(p),'共享内核或原清单已变化')
+            meta=staged
+        else:
+            meta=json.loads(raw)
         pair=(meta.get('archive_sha256'),meta.get('files',{}).get('sing-box'))
         if not all(pair) or (marker and marker!=pair):return False
         marker=pair
         count+=1
     return count==st.st_nlink
 
-def inventory(root,binary=None):
+def inventory(root,binary=None,transition=None):
     result={}
     for name in ASSETS:
         p=binary if name=='sing-box' and binary else root/name
-        need(p.is_file() and not p.is_symlink() and (shared_binary(p) if name=='sing-box' else p.stat().st_nlink==1),'文件缺失或已替换：'+name)
+        need(p.is_file() and not p.is_symlink() and (shared_binary(p,transition) if name=='sing-box' else p.stat().st_nlink==1),'文件缺失或已替换：'+name)
         with p.open('rb') as f:result[name]=hashlib.file_digest(f,'sha256').hexdigest()
     return result
 def replace_file(path,content):
@@ -119,14 +126,14 @@ def oscheck():
     ram=int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text()).group(1))//1024
     say('capacity',f'可用内存 {ram} MB · 可用磁盘 {free} MB')
     return arch,ram,free
-def own(data,expected_files=None):
+def own(data,expected_files=None,transition=None):
     if not (os.path.lexists(ROOT) or os.path.lexists(UNIT)):return False
     need(ROOT.is_dir() and not ROOT.is_symlink() and UNIT.is_file() and not UNIT.is_symlink(),'发现同名路径，已停止以保护现有文件')
     need((ROOT/'owner.json').is_file() and not (ROOT/'owner.json').is_symlink(),'缺少部署标识，拒绝接管')
     m=json.loads((ROOT/'owner.json').read_text())
     need(m['id']==data['id'] and m['port']==data['port'] and m['check']==data['proof'],'现有服务不属于此档案，请恢复原始备份')
     need({p.name for p in ROOT.iterdir()}==set(ASSETS)|{'owner.json'},'目录中出现其他文件或文件缺失，已停止，未改动服务')
-    seen=inventory(ROOT)
+    seen=inventory(ROOT,transition=transition)
     fw_digest=m['fw'] if expected_files is None else expected_files['firewall']
     need(sha(UNIT.read_bytes())==m['unit'] and seen['firewall']==fw_digest,'服务与防火墙脚本已被修改，停止操作')
     if 'files' in m:
@@ -476,10 +483,17 @@ def upgrade(data,peer,arch,free):
             except BaseException as error:
                 rollback_notice('更新未完成，正在核对并恢复旧内核')
                 try:
-                    need(owner.read_bytes() in (previous,updated),'清单已变化')
-                    observed=inventory(ROOT)
+                    manifest=owner.read_bytes()
+                    need(manifest in (previous,updated),'清单已变化')
+                    transition=None
+                    if shared and not candidate.exists() and manifest==previous:
+                        # os.replace installed the link, but the manifest write failed.
+                        need(exe.samefile(shared) and not shared.is_symlink(),'共享内核已变化')
+                        transition=(previous,new,shared)
+                    observed=inventory(ROOT,transition=transition)
                     need(observed==new['files'] or observed==old['files'],'节点文件已变化')
-                    need(own(data,observed),'节点归属已变化')
+                    need(not transition or observed==new['files'],'共享内核与候选清单不符')
+                    need(own(data,observed,transition) and owner.read_bytes()==manifest,'节点归属已变化')
                     if not candidate.exists():
                         with saved.open('rb') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==old['files']['sing-box'],'备份已变化')
                         # Stage both files before the upgrade. Rollback needs no new file allocation.
@@ -647,6 +661,7 @@ def manage(data,peer,target,arch,ram,free):
             call('systemctl',action,SERVICE)
             if action=='stop':
                 need(stable_state(SERVICE)=='inactive','无法确认服务停止')
+                say('access','dynamic' if (ROOT/'peer').read_text().strip()=='dynamic' else 'fixed')
                 say('stopped',certificate())
                 return
             need(healthy(data),'服务未通过运行检查')
@@ -672,10 +687,22 @@ def manage(data,peer,target,arch,ram,free):
                 say('check',reason);say('attention',certificate());return
             raise Failure(reason)
         say('ready',certificate());return
-    if data['act']=='check' and data.get('pin'):
-        need(PREFIX+data['id'][:12] not in out('nft','list','ruleset') and not udp(data['port']),'存在同端口服务或防火墙残留，请先核对')
+    if data['act']=='check' and (data.get('pin') or data.get('pending')==1):
+        # own() has ruled out both managed paths. A different listener can prevent
+        # installation without being evidence that this pending operation succeeded.
+        pending=not data.get('pin')
+        rules=out('nft','list','ruleset')
+        if pending:
+            need(PREFIX not in rules and TABLE not in rules,'仍有同名防火墙项，请先核对')
+        else:
+            need(PREFIX+data['id'][:12] not in rules and not udp(data['port']),'存在同端口服务或防火墙残留，请先核对')
         units=out('systemctl','list-unit-files','--type=service','--no-legend','--no-pager')
+        if pending:
+            units+='\n'+out('systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain')
         need(not any(line.split()[:1]==[SERVICE] for line in units.splitlines()),'服务名仍有占用，未确认移除')
+        if pending:
+            say('notinstalled','OK')
+            return
         say('absent','未发现此节点。已保留档案，请先核实服务器地址。')
         return
     need(data['act'] in ['check','install'],'没有找到此档案的专属服务')

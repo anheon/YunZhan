@@ -368,6 +368,44 @@ class Remote(unittest.TestCase):
         self.req['pin']='e'*64
         self.m['udp']=lambda p:'held'
         with self.assertRaises(self.m['Failure']):self.runstep('check')
+    def test_pending_install_port_taken(self):
+        self.m['clean_host']=self.original['clean_host']
+        self.m['udp']=lambda p:'held'
+        self.req.update(kind='hy2',pending=1)
+        with self.assertRaisesRegex(self.m['Failure'],'端口已被占用'):self.runstep('install')
+        self.req['key']=''
+        self.assertIn('YZ1|notinstalled|OK',self.runstep('check'))
+        self.req['pending']=0
+        with self.assertRaisesRegex(self.m['Failure'],'端口已被占用'):self.runstep('check')
+        self.assertFalse(self.calls)
+    def test_pending_install_residuals(self):
+        self.req.update(kind='hy2',pending=1,key='')
+        for command,output in [('nft','yz-hy2-'+self.req['id'][:12]),('nft','table ip yz_hy2'),
+                               ('list-unit-files','yunzhan-hy2.service disabled'),
+                               ('list-units','yunzhan-hy2.service loaded active running')]:
+            with self.subTest(command=command,output=output):
+                self.m['out']=lambda *a:output if command in a else ''
+                with self.assertRaises(self.m['Failure']):self.runstep('check')
+        self.m['out']=lambda *a:''
+        self.m['ROOT'].mkdir()
+        with self.assertRaises(self.m['Failure']):self.runstep('check')
+    def test_pending_install_recovers_running_node(self):
+        self.req.update(kind='hy2',pending=1)
+        self.runstep('install')
+        self.req.update(key='')
+        self.m['isup']=lambda:True
+        self.m['udp']=lambda port:'held'
+        reply=self.runstep('check')
+        self.assertIn('YZ1|ready|'+'a'*64,reply)
+        self.assertNotIn('YZ1|notinstalled|',reply)
+    def test_stopped_mode_from_server(self):
+        self.req.update(kind='hy2',access='dynamic')
+        self.runstep('install')
+        self.req.update(key='',access='fixed',pin='a'*64)
+        for act in ('stop','check'):
+            reply=self.runstep(act)
+            self.assertIn('YZ1|access|dynamic',reply)
+            self.assertIn('YZ1|stopped|',reply)
     def test_service_still_activating(self):
         self.runstep('install')
         def fake(*args,**kw):
@@ -601,7 +639,7 @@ class Remote(unittest.TestCase):
         self.assertEqual((self.d/'yunzhan-hy2'/'sing-box').read_bytes(),b'FAKE')
         self.assertEqual((root/'config.json').read_bytes(),before)
         self.assertTrue(self.m['own'](self.req))
-    def test_upgrade_reuse_newer_sibling(self):
+    def newer_sibling(self):
         root=self.upgrade_fixture(shared=True)
         other=self.d/'yunzhan-hy2'
         binary=other/'sing-box'
@@ -611,9 +649,42 @@ class Remote(unittest.TestCase):
         meta=json.loads(owner.read_text())
         meta['files']=self.m['inventory'](other)
         owner.write_text(json.dumps(meta))
+        original=root/'owner.json'
+        old=json.loads(original.read_text())
+        old['archive_sha256']='e'*64
+        original.write_text(json.dumps(old))
+        return root,binary
+    def test_upgrade_reuse_newer_sibling(self):
+        root,binary=self.newer_sibling()
         self.runstep('upgrade')
         self.assertTrue((root/'sing-box').samefile(binary))
         self.assertNotIn('curl',self.calls)
+    def test_shared_upgrade_interrupted_manifest(self):
+        root,binary=self.newer_sibling()
+        before={p.name:p.read_bytes() for p in root.iterdir()}
+        sibling=self.m['inventory'](binary.parent)
+        def fail(path,data):
+            self.assertEqual(path,root/'owner.json')
+            self.assertTrue(binary.samefile(root/'sing-box'))
+            raise OSError('manifest write failed')
+        self.m['replace_file']=fail
+        with self.assertRaisesRegex(self.m['Failure'],'已核对旧内核'):self.runstep('upgrade')
+        self.assertEqual(before,{p.name:p.read_bytes() for p in root.iterdir()})
+        self.assertTrue(self.m['own'](self.req))
+        self.assertEqual(self.m['inventory'](binary.parent),sibling)
+        self.assertFalse((self.d/'.yunzhan-anytls-recovery').exists())
+    def test_shared_upgrade_rejects_changed_sibling(self):
+        root,binary=self.newer_sibling()
+        def fail(path,data):
+            sibling=binary.parent/'owner.json'
+            meta=json.loads(sibling.read_text())
+            meta['archive_sha256']='f'*64
+            sibling.write_text(json.dumps(meta))
+            raise OSError('concurrent edit')
+        self.m['replace_file']=fail
+        with self.assertRaisesRegex(self.m['Failure'],'自动恢复未完成'):self.runstep('upgrade')
+        self.assertTrue((self.d/'.yunzhan-anytls-recovery'/'sing-box').exists())
+        self.assertFalse(self.restarts)
     def test_upgrade_recover(self):
         root=self.upgrade_fixture()
         before={p.name:p.read_bytes() for p in root.iterdir()}
