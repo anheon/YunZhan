@@ -157,6 +157,55 @@ public class Test {
     MustFail(()=>Engine.Payload(Machine.Example(),"install"));
     Console.WriteLine("Backup recovery, merging, state transitions, credential scope OK");
  }
+ static void TestV2(){
+    var machine=Machine.New();machine.Host="1.2.3.4";machine.Name="Test Host";
+    var list=machine.Instances();var rows=new List<Machine>{machine};
+    foreach(var n in list){
+        n.Pin=new string('a',64);n.State="已部署";
+        if(n.Kind=="vless"){n.PublicKey=new string('A',43);n.Domain="example.org";}
+        if(n.Kind=="wg")n.PublicKey=new string('B',43)+"=";
+        File.WriteAllText(Path.Combine(root,"probe-"+n.Kind+".yaml"),Engine.Bundle(new[]{n},true));
+    }
+    foreach(var n in list){
+        machine.Prepare(n);
+        Req(n.Siblings.Count==3&&!n.Siblings.ContainsKey(n.Kind));
+        var payload=Engine.Payload(n,"check");Req(!list.Any(x=>payload.Contains(x.Password)));
+    }
+    var all=Engine.Bundle(list);
+    Req(all.Contains("type: hysteria2")&&all.Contains("type: wireguard")&&all.Contains("type: vless")&&all.Contains("type: anytls"));
+    File.WriteAllText(Path.Combine(root,"all.yaml"),all);
+    var vless=list[2];vless.Domain="invalid\n";MustFail(()=>Engine.Bundle(list));vless.Domain="example.org";
+    Engine.AcceptReply(list[1],"stop","stopped",list[1].Pin,0);Req(!list[1].Ready);
+    MustFail(()=>Engine.Bundle(list));Engine.AcceptReply(list[1],"start","ready",list[1].Pin,0);
+    var original=Engine.Home;
+    Engine.Home=Directory.CreateDirectory(Path.Combine(root,Guid.NewGuid().ToString("N"))).FullName;
+    string old=Path.Combine(Engine.Home,"nodes.v1");
+    var legacy=machine.DeepCopy();legacy.Extra.Clear();
+    var bytes=Encoding.UTF8.GetBytes("YZ1\n"+new JavaScriptSerializer().Serialize(new[]{legacy}));
+    File.WriteAllBytes(old,ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));
+    var migrated=Engine.Migrate();
+    Req(migrated[0].Pin==machine.Pin&&migrated[0].Extra.Count==3&&!migrated[0].Ready&&File.Exists(old));
+    Engine.Save(Engine.StorePath,rows);
+    Req(Engine.Read(Engine.StorePath)[0].Extra[1].PublicKey==vless.PublicKey);
+    Engine.Snapshot(rows);Req(Directory.GetFiles(Engine.Snapshots).Length==1);
+    var file=Path.Combine(Engine.Home,"backup.yzport");
+    Engine.Portable(file,rows,"a test password !");
+    Req(Engine.ImportPortable(file,"a test password !")[0].Extra[0].Password==list[1].Password);
+    var raw=File.ReadAllBytes(file);raw[60]^=1;File.WriteAllBytes(file,raw);
+    MustFail(()=>Engine.ImportPortable(file,"a test password !"));
+    using(var db=new History()){
+        var t=new DateTimeOffset(DateTime.Today.AddHours(12)).ToUnixTimeSeconds();var k=machine.Id;
+        var a=Sample.Parse(new[]{"unit:hy2,active,20,10,a","unit:wg,inactive,-1,-1,","unit:vless,inactive,-1,-1,","unit:anytls,inactive,-1,-1,","sample:10,30,40,100,200,40,2,A"});
+        a.At=t;db.Record(k,a);a.At+=5;a.Rx+=50;a.Tx+=25;a.Bytes["hy2"]+=12;db.Record(k,a);
+        Req(a.Delta==75&&a.Down==10&&a.Sent==5&&db.Total(k)==75&&db.Total(k+"-hy2")==12);
+        a.At+=5;a.Boot="B";a.Rx=0;a.Tx=0;a.Delta=-1;db.Record(k,a);
+        Req(db.Series(k,1,20).Count==3&&db.Last(k).Boot=="B");
+        db.Log(k,"测试");Req(db.Recent<string>("log")[0].Contains("测试"));
+        db.Trim(new Preferences());db.Clear();Req(db.Last(k)==null);
+    }
+    Engine.Home=original;
+    Console.WriteLine("4 protocols, SQLite, v1 migration, authenticated portable backup and tamper rejection OK");
+ }
  static void Snap(string s,int width=1110,int height=740){
     ui.Measure(new Size(width,height));ui.Arrange(new Rect(0,0,width,height));ui.UpdateLayout();
     var image=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
@@ -167,11 +216,6 @@ public class Test {
  static void Pump(){
     var frame=new DispatcherFrame();var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(1860)};
     timer.Tick+=delegate{timer.Stop();frame.Continue=false;};timer.Start();Dispatcher.PushFrame(frame);
- }
- static void Run(Machine m,string op){
-    window.Detail(m);
-    typeof(Shell).GetMethod("Run",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{m,op});
-    Pump();
  }
  static ProcessStartInfo Fake(string op){
     return new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--fixture "+op){WorkingDirectory=root,CreateNoWindow=true};
@@ -218,27 +262,29 @@ public class Test {
    var app=new Application();System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
    window=new Shell(true);ui=(FrameworkElement)window.Content;window.Content=null;
    Snap("home");Snap("small",925,615);
-   var lost=l[0].Copy();Engine.AcceptReply(lost,"check","absent","",0);
-   window.Detail(lost);Snap("missing",925,635);
-   window.ServersTest();Snap("servers");
-   window.EditTest();Snap("new");
-   window.Help();Snap("guide");
-   window.Backup();Snap("backup");
-   window.SpeedPage();Snap("speed");
-   var demo=Machine.Example();
-   window.Detail(demo);Snap("detail");
-   Run(demo,"check");Req(demo.Eligible);
-   window.Detail(demo);Req(window.accessChoice.IsChecked==false);
-   window.accessChoice.IsChecked=true;Snap("dynamic-option",925,620);
-   typeof(Shell).GetMethod("Run",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{demo,"install"});Pump();
-   Req(demo.Ready&&demo.DynamicIp&&window.accessChoice.IsChecked==true);Snap("deployed");Snap("deployed-small",920,620);
-   typeof(Shell).GetMethod("Measure",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{demo});
-   Pump();Req(demo.Speed=="3.20 MB/s");
-   window.Detail(demo);window.accessChoice.IsChecked=false;Snap("switch-mode",925,620);
-   typeof(Shell).GetMethod("Run",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{demo,"repair"});Pump();
-   Req(demo.Ready&&!demo.DynamicIp&&!demo.RequestedDynamic.HasValue);
-   Run(demo,"remove");Req(!demo.Ready&&!demo.Eligible);
-   Req(demo.Speed=="");
+    window.ServersTest();Snap("servers");
+    window.EditTest();Snap("new");window.Help();Snap("guide");
+    window.Backup();Snap("backup");window.SpeedPage();Snap("speed");
+    window.Settings();Snap("settings");
+    var demo=Machine.Example();var all=demo.Instances();
+    window.Deploy(demo);Snap("choose",925,635);
+    window.RunGroup(demo,all,"install",true);Pump();
+    Req(all.Count==4&&all.All(n=>n.Ready&&n.DynamicIp));
+    window.Hub(demo);Snap("multi");Snap("multi-small",925,620);
+    window.Manage(demo,all[1]);Snap("maintain");
+    window.RunGroup(demo,new List<Machine>{all[1]},"stop");Pump();
+    Req(!all[1].Ready&&all[1].InUse&&all.Count(x=>x.Ready)==3);
+    window.RunGroup(demo,new List<Machine>{all[1]},"repair",false);Pump();
+    Req(all.All(n=>n.Ready)&&!all[1].DynamicIp&&demo.DynamicIp);
+    window.Monitor(demo);Snap("monitor");
+    window.Bench(demo);Snap("bench");
+    window.MeasureBatch(all,1,new StackPanel(),()=>{});Pump();
+    Req(all.All(x=>x.Speed.Contains("MB/s")));
+    window.Hub(demo);Snap("overview");
+    window.Profiles(demo);Snap("export");
+    window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
+    Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
+    TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;

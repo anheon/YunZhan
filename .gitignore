@@ -26,6 +26,11 @@ Thumbs.db
 .env.*
 *.yzbak
 nodes.v1*
+nodes.v2*
+*.yzport
+*.db-journal
+*.db-wal
+*.db-shm
 hosts
 known_hosts*
 .ssh/

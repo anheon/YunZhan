@@ -12,17 +12,17 @@ try {
         '/nologo','/platform:x64','/optimize+','/codepage:65001',
         '/resource:src\remote.py,remote.py','/resource:src\Art.xaml,Art.xaml',
         '/win32icon:src\YunZhan.ico','/r:System.Web.Extensions.dll',
-        '/r:System.Security.dll','/r:System.Xaml.dll',
+        '/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Security.dll','/r:System.Xaml.dll',
         "/r:$framework\WPF\WindowsBase.dll",
         "/r:$framework\WPF\PresentationCore.dll",
         "/r:$framework\WPF\PresentationFramework.dll"
     )
     New-Item -ItemType Directory -Force -Path 'build' | Out-Null
-    & $csc @flags /target:winexe /out:build\YunZhan.exe src\Engine.cs src\Shell.cs
+    & $csc @flags /target:winexe /out:build\YunZhan.exe src\*.cs
     if ($LASTEXITCODE) { throw 'Application compilation failed.' }
     if ($Test) {
         New-Item -ItemType Directory -Force -Path 'build\test' | Out-Null
-        & $csc @flags /target:exe /main:YunZhan.Test /out:build\test\Verify.exe src\Engine.cs src\Shell.cs tests\Test.cs
+        & $csc @flags /target:exe /main:YunZhan.Test /out:build\test\Verify.exe src\*.cs tests\Test.cs
         if ($LASTEXITCODE) { throw 'Test compilation failed.' }
         & .\build\test\Verify.exe
         if ($LASTEXITCODE) { throw 'Windows verification failed.' }
