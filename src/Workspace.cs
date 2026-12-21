@@ -19,6 +19,12 @@ public partial class Shell {
     Action paint;
     DispatcherTimer clock;
     bool polling;
+    Engine.Batch idleMonitor;
+    int monitorReads;
+    void ReleaseMonitor(){
+        var old=idleMonitor;idleMonitor=null;
+        if(old!=null)Task.Run(()=>old.Dispose());
+    }
     int cursor;
     DateTime nextPoll=DateTime.MinValue;
     readonly Dictionary<string,string> problems=new Dictionary<string,string>();
@@ -61,7 +67,7 @@ public partial class Shell {
             clock=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
             clock.Tick+=delegate{Tick();};clock.Start();
         }
-        Closed+=delegate{if(clock!=null)clock.Stop();history.Dispose();sim.Dispose();};
+        Closed+=delegate{ReleaseMonitor();if(clock!=null)clock.Stop();history.Dispose();sim.Dispose();};
     }
     string Warning(Machine m,Sample s){
         if(problems.ContainsKey(m.Id))return problems[m.Id];
@@ -133,6 +139,7 @@ public partial class Shell {
         var next=nodes.Where(x=>x!=m).ToList();Engine.Save(Engine.StorePath,next);nodes=next;Home();
     }
     async void Tick(){
+        if(WindowState==WindowState.Minimized)ReleaseMonitor();
         if(busy||polling||DateTime.UtcNow<nextPoll)return;
         var target=watching;
         if(target!=null&&target.Demo&&target!=example)return;
@@ -170,12 +177,30 @@ public partial class Shell {
                 Up=760500+t%1000,Connections=32,Rx=100000000+(old==null?0:old.Rx),Tx=6000000+(old==null?0:old.Tx)};
             foreach(var n in m.Instances()){
                 sample.Units[n.Kind]=n.Ready?"active":"inactive";
-                if(n.Ready){sample.Bytes[n.Kind]=t*(Array.IndexOf(Machine.Kinds,n.Kind)+1)*100000;sample.Run[n.Kind]="demo";}
+                if(n.Ready){sample.Memory[n.Kind]=12000000;sample.Restarts[n.Kind]=0;
+                    sample.Bytes[n.Kind]=t*(Array.IndexOf(Machine.Kinds,n.Kind)+1)*100000;sample.Run[n.Kind]="demo";}
             }
         }else{
             var lines=new List<string>();var copy=m.DeepCopy();
-            await Task.Run(()=>Engine.Remote(copy,"stats",lines.Add,()=>{},silent));
-            if(!nodes.Contains(m)||!IsLoaded)return;
+            if(silent&&watching==m&&WindowState!=WindowState.Minimized){
+                // A checked-out connection never belongs to another page or management action.
+                var page=paint;
+                var channel=idleMonitor;
+                idleMonitor=null;
+                if(channel==null){channel=new Engine.Batch(true);monitorReads=0;}
+                bool keep=false;
+                try{
+                    await Task.Run(()=>channel.Run(copy,"stats",lines.Add,()=>{}));
+                    keep=++monitorReads<12&&IsLoaded&&watching==m&&page==paint&&WindowState!=WindowState.Minimized;
+                }finally{
+                    if(keep)idleMonitor=channel;
+                    else channel.Dispose();
+                }
+            }else{
+                ReleaseMonitor();
+                await Task.Run(()=>Engine.Remote(copy,"stats",lines.Add,()=>{},silent));
+            }
+            if(!nodes.Contains(m)||!IsLoaded||m.Host!=copy.Host||m.Ssh!=copy.Ssh)return;
             sample=Sample.Parse(lines);
         }
         Db(m).Record(m.Id,sample);problems.Remove(m.Id);
@@ -193,15 +218,27 @@ public partial class Shell {
                 box.Children.Add(Pad(Row(Stat("接收 / 秒",!s.RateKnown?"—":SizeOf(s.Down)),Stat("发送 / 秒",!s.RateKnown?"—":SizeOf(s.Sent)),
                     Stat("今日流量",SizeOf(db.Total(m.Id))),Stat("本月流量",SizeOf(db.Total(m.Id,true)))),0,10));
                 var data=db.Series(m.Id,new[]{1,60,3600,86400}[period.SelectedIndex],50);
-                var values=data.Select(x=>double.Parse(x[metric.SelectedIndex+1])/(metric.SelectedIndex>=3?1000:1)).ToArray();
+                var values=data.Select(x=>String.IsNullOrEmpty(x[metric.SelectedIndex+1])?-1:double.Parse(x[metric.SelectedIndex+1])/(metric.SelectedIndex>=3?1000:1)).ToArray();
                 var bars=new System.Windows.Controls.Primitives.UniformGrid{Rows=1,Height=85,Columns=Math.Max(1,values.Length)};
                 double max=metric.SelectedIndex<3?100:values.Length==0?1:Math.Max(1,values.Max());
-                for(int i=0;i<values.Length;i++)bars.Children.Add(new Border{Background=B(Blue),Margin=M(1),MaxWidth=36,Height=2+80*values[i]/max,
-                    VerticalAlignment=VerticalAlignment.Bottom,ToolTip=History.Local(long.Parse(data[i][0]))+"   "+values[i].ToString("0.0")});
-                box.Children.Add(Pad(Card(V(T("已运行 "+s.Up/86400+" 天 "+s.Up%86400/3600+" 小时    ·    最近 "+data.Count+" 条记录",13,Muted),Pad(bars,0,9))),0,12));
+                for(int i=0;i<values.Length;i++)bars.Children.Add(new Border{Background=B(values[i]<0?Muted:Blue),Margin=M(1),MaxWidth=36,Height=values[i]<0?5:2+80*values[i]/max,
+                    VerticalAlignment=VerticalAlignment.Bottom,ToolTip=History.Local(long.Parse(data[i][0]))+"   "+(values[i]<0?"缺少连续样本":values[i].ToString("0.0"))});
+                box.Children.Add(Pad(Card(V(T("已运行 "+s.Up/86400+" 天 "+s.Up%86400/3600+" 小时    ·    最近 "+data.Count+" 条记录"+(values.Any(v=>v<0)?"    ·    灰色表示缺少连续样本":""),13,Muted),Pad(bars,0,9))),0,12));
                 var units=V(T("服务状态与今日进出流量",16,Ink,true));
-                foreach(var n in m.Instances().Where(x=>x.InUse))units.Children.Add(Pad(Split(T(n.Label+"    "+(s.Units[n.Kind]=="active"?"运行中":s.Units[n.Kind]=="inactive"?"已停止":"待检查")),T(SizeOf(db.Total(m.Id+"-"+n.Kind)),14,Muted)),0,10));
-                units.Children.Add(Pad(T("— 表示采集不足、系统未提供计数或服务已重启。服务统计含转发流量。",12,Muted),0,10));
+                foreach(var n in m.Instances().Where(x=>x.InUse)){
+                    string kind=n.Kind,state;
+                    s.Units.TryGetValue(kind,out state);
+                    string label=state=="active"?"运行中":state=="inactive"?"已停止":state=="failed"?"运行失败":"待检查";
+                    long total=db.Total(m.Id+"-"+kind);
+                    string traffic=total>=0?SizeOf(total):state!="active"?"—":s.Bytes.ContainsKey(kind)?"等待下次采样":"系统未提供计数";
+                    var detail=new List<string>();
+                    if(s.Memory.ContainsKey(kind))detail.Add("内存 "+SizeOf(s.Memory[kind]));
+                    if(s.Restarts.ContainsKey(kind))detail.Add("自动重启 "+s.Restarts[kind]+" 次");
+                    if(total>=0&&state=="active"&&!s.Bytes.ContainsKey(kind))detail.Add("当前计数不可用");
+                    units.Children.Add(Pad(Split(T(n.Label+"    "+label),T(traffic,14,Muted)),0,10));
+                    if(detail.Count>0)units.Children.Add(Pad(T(String.Join("    ·    ",detail),12,Muted),0,4));
+                }
+                units.Children.Add(Pad(T("服务流量包含转发。主机总流量独立统计。",12,Muted),0,10));
                 box.Children.Add(Pad(Card(units),0,12));
             }
         };

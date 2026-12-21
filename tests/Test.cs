@@ -155,6 +155,35 @@ public class Test {
     Console.WriteLine("Local stdin/stdout exchange, UTF-8, duplicate response, failure and interrupted output OK");
     MustFail(()=>Engine.Payload(m,"unknown"));
     MustFail(()=>Engine.Payload(Machine.Example(),"install"));
+    int opens=0;
+    using(var batch=new Engine.Batch(()=>{opens++;return Fake("batch");})){
+        var item=m.Copy();item.Pin="";item.Eligible=false;
+        MustFail(()=>batch.Run(item,"check",x=>{},()=>{throw new Exception();}));
+        Req(!item.Eligible);
+        batch.Run(item,"check",x=>{},()=>{throw new Exception();});
+        Req(item.Eligible&&opens==1);
+        bool marked=false;
+        batch.Run(item,"install",x=>{},()=>marked=true);
+        Req(marked&&item.Ready&&opens==1);
+        item.Host="8.8.8.8";
+        MustFail(()=>batch.Run(item,"check",x=>{},()=>{}));
+    }
+    foreach(string mode in new[]{"batchWrong","batchEOF"}){
+        var item=m.Copy();item.Pin="";item.Eligible=false;
+        using(var batch=new Engine.Batch(()=>Fake(mode))){
+            MustFail(()=>batch.Run(item,"check",x=>{},()=>{}));
+            Req(!item.Eligible);
+            MustFail(()=>batch.Run(item,"check",x=>{},()=>{}));
+        }
+    }
+    var updating=m.Copy();
+    var trusted=updating.Pin;
+    Engine.MarkForCheck(updating,"upgrade",()=>{});
+    Req(!updating.Ready&&!updating.Pending);
+    Req(!Engine.Payload(updating,"upgrade").Contains(updating.Password));
+    MustFail(()=>Engine.AcceptReply(updating,"upgrade","ready",new string('0',64),0));
+    Engine.AcceptReply(updating,"upgrade","ready",trusted,0);
+    Req(updating.Ready);
     Console.WriteLine("Backup recovery, merging, state transitions, credential scope OK");
  }
  static void TestV2(){
@@ -200,6 +229,17 @@ public class Test {
         Req(a.Delta==75&&a.Down==10&&a.Sent==5&&db.Total(k)==75&&db.Total(k+"-hy2")==12);
         a.At+=5;a.Boot="B";a.Rx=0;a.Tx=0;a.Delta=-1;db.Record(k,a);
         Req(db.Series(k,1,20).Count==3&&db.Last(k).Boot=="B");
+        var first=db.Series(k,1,20);
+        Req(first[0][4]==null&&first[1][4]=="10"&&first[2][4]==null);
+        Req(db.Series(k,60,20).Single()[4]=="10");
+        a.At+=5;db.Record(k,a);
+        Req(db.Series(k,60,20).Single()[4]=="5");
+        a.At+=610;a.Rx+=6000;db.Record(k,a);
+        Req(!a.RateKnown&&db.Series(k,60,1).Single()[4]==null);
+        var empty=Sample.Parse(new[]{"unit:hy2,active,-1,-1,a,9850000,0","unit:wg,inactive,-1,-1,,-1,-1","unit:vless,inactive,-1,-1,","unit:anytls,inactive,-1,-1,","sample:10,30,40,100,200,40,2,C"});
+        Req(empty.Memory["hy2"]==9850000&&!empty.Bytes.ContainsKey("hy2")&&empty.Restarts["hy2"]==0&&!empty.Memory.ContainsKey("wg"));
+        MustFail(()=>Sample.Parse(new[]{"unit:hy2,active,10,5,a","unit:wg,inactive,-1,-1,","unit:vless,inactive,-1,-1,","unit:anytls,inactive,-1,-1,","sample:110,30,40,100,200,40,2,A"}));
+        Req(db.Csv().Contains(",,"));
         db.Log(k,"测试");Req(db.Recent<string>("log")[0].Contains("测试"));
         db.Trim(new Preferences());db.Clear();Req(db.Last(k)==null);
     }
@@ -221,6 +261,25 @@ public class Test {
     return new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,"--fixture "+op){WorkingDirectory=root,CreateNoWindow=true};
  }
  static int Fixture(string op){
+    if(op.StartsWith("batch")){
+       using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8))
+       using(var w=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
+           var script=Engine.Script().Replace("__REQUEST_JSON__","{}")+"\n";
+           var buf=new char[script.Length];
+           if(input.ReadBlock(buf,0,buf.Length)!=buf.Length||new string(buf)!=script)return 3;
+           w.AutoFlush=true;
+           int i=0;string line;
+           while((line=input.ReadLine())!=null){
+               i++;
+               if(op=="batch"&&i==1)w.WriteLine("YZ1|error|first");
+               else if(i==3){w.WriteLine("YZ1|access|fixed");w.WriteLine("YZ1|ready|"+new string('f',64));}
+               else w.WriteLine("YZ1|eligible|OK");
+               if(op=="batchEOF")return 0;
+               w.WriteLine("YZ1|end|"+(op=="batchWrong"?9:i));
+           }
+       }
+       return 0;
+    }
     using(var b=new MemoryStream()){
        Console.OpenStandardInput().CopyTo(b);
        if(b.Length==0)return 2;

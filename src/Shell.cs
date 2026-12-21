@@ -150,7 +150,7 @@ public partial class Shell:Window {
     btn.HorizontalAlignment=HorizontalAlignment.Stretch;btn.HorizontalContentAlignment=HorizontalAlignment.Left;nav.Children.Add(Pad(btn,0,1,0,5));
  }
  void Page(string section,string title,string sub){
-   watching=null;paint=null;active=section;nav.Children.Clear();
+   ReleaseMonitor();watching=null;paint=null;active=section;nav.Children.Clear();
    nav.Children.Add(Pad(T("管理",11,"#809ABF",true),16,0,0,12));
    Link("首页总览","home",Home);Link("我的服务器","server",Servers);Link("网络测速","speed",SpeedPage);
    Link("数据中心","backup",Backup);

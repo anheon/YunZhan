@@ -7,12 +7,17 @@ using System.Net;
 using System.Text;
 
 namespace YunZhan {
+internal sealed class SourceMismatch : InvalidOperationException {
+    internal SourceMismatch():base("当前 SSH 来源与固定 IP 白名单不符。请先确认常用网络，再到协议管理选择「检查并修复」。"){}
+}
 public sealed class Score {
     public string Node,Title,When=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
     public int Level,Cold=-1,Repeat=-1,Jitter=-1,Success;
     public double Speed;
+    public string Failure="";
     public string Rate(){return Speed>0?Speed.ToString("0.00")+" MB/s":"—";}
     public string Summary(){
+        if(!String.IsNullOrEmpty(Failure))return Failure;
         return "首次 "+Ms(Cold)+"    后续 "+Ms(Repeat)+"    抖动 "+Ms(Jitter)+"    成功 "+Success+"%    "+Rate();
     }
     static string Ms(int n){return n<0?"—":n+" ms";}
@@ -40,10 +45,14 @@ public sealed class Score {
                 int elapsed=(int)watch.ElapsedMilliseconds;
                 if(i==0)record.Cold=elapsed;else times.Add(elapsed);
                 report("出口已核对   "+(i+1)+"/"+count+"   "+elapsed+" ms");
-            }catch(WebException e){if(e.Response!=null)e.Response.Close(); report("第 "+(i+1)+" 次请求未完成");}
+            }catch(WebException e){
+                if(e.Response!=null)e.Response.Close();
+                if(i==0&&Engine.SourceChanged(m,report))throw new SourceMismatch();
+                report("第 "+(i+1)+" 次请求未完成");
+            }
         }
         int successes=times.Count+(record.Cold>=0?1:0);
-        Engine.Check(successes>0,"未能验证出口，请检查云防火墙及当前网络。");
+        Engine.Check(successes>0,"未能验证出口。请在协议管理中检查节点，核对云防火墙和当前网络。");
         record.Success=100*successes/count;
         if(times.Count>0)record.Repeat=(int)times.Average();
         if(times.Count>1)record.Jitter=(int)times.Skip(1).Select((x,i)=>Math.Abs(x-times[i])).Average();
