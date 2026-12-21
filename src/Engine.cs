@@ -19,14 +19,15 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("1.4.1.0")]
-[assembly:AssemblyFileVersion("1.4.1.0")]
+[assembly:AssemblyVersion("1.5.0.0")]
+[assembly:AssemblyFileVersion("1.5.0.0")]
 namespace YunZhan {
 public class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
  public int Ssh=22,Port=39184;
  public bool Eligible,Demo,Legacy;
- public bool Pending,Lightsail;
+ public bool Pending,Lightsail,DynamicIp;
+ [ScriptIgnore] public bool? RequestedDynamic;
  [ScriptIgnore] public bool Missing;
  public bool HasProfile {get{return !Demo && Regex.IsMatch(Pin??"",@"\A[0-9a-f]{64}\z");}}
  public bool Ready {get{return State=="已部署"&&(Demo||HasProfile);}}
@@ -170,7 +171,7 @@ rules:
    Validate(m);Check(new[]{"check","install","repair","remove"}.Contains(op),"未知操作。");
    string proof;
    using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
-   var data=new {act=op,id=m.Id,port=m.Port,key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0};
+   var data=new {act=op,id=m.Id,port=m.Port,access=(m.RequestedDynamic??m.DynamicIp)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0};
    return Script().Replace("__REQUEST_JSON__",new JavaScriptSerializer().Serialize(data));
  }
  public static void AcceptReply(Machine m,string op,string result,string value,int exitCode){
@@ -224,7 +225,7 @@ rules:
  internal static void Exchange(ProcessStartInfo info,Machine m,string op,Action<string> report,Action beforeChange){
      info.UseShellExecute=false;info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.StandardOutputEncoding=Encoding.UTF8;
      using(var proc=new Process{StartInfo=info}){
-       string result=null,value=null,error=null,os=m.OS,capacity=m.Capacity;bool legacy=false;
+       string result=null,value=null,error=null,os=m.OS,capacity=m.Capacity;bool legacy=false;bool? access=null;
        Check(proc.Start(),"OpenSSH 未能启动。");
        using(var timer=new Timer(delegate{try{if(!proc.HasExited)proc.Kill();}catch{}},null,600000,Timeout.Infinite)){
          try{
@@ -246,6 +247,11 @@ rules:
                 if(result!=null)error="收到多条完成信息，请重新检查。";
                 result=kind;value=v;continue;
              }
+             if(kind=="access"){
+                if(access.HasValue||(v!="fixed"&&v!="dynamic"))error="访问模式回执无效，请重新检查。";
+                else access=v=="dynamic";
+                continue;
+             }
              if(kind=="os")os=v;
              if(kind=="capacity")capacity=v;
              if(kind=="error"){error=v;continue;}
@@ -254,8 +260,13 @@ rules:
            }
            proc.WaitForExit();
            Check(error==null&&proc.ExitCode==0,error??("登录或远程步骤未完成。请核对 SSH 指纹、端口、Python 3 和"+(m.Lightsail?" admin 免密 sudo 权限。":" root 权限。")));
+           if(result=="ready"||result=="attention")Check(access.HasValue,"缺少访问模式回执，请重新检查。");
+           if(result=="ready"&&(op=="install"||op=="repair"))
+               Check(access==(m.RequestedDynamic??m.DynamicIp),"访问模式与请求不一致，请重新检查。");
            AcceptReply(m,op,result,value,proc.ExitCode);m.OS=os;m.Capacity=capacity;m.Legacy=legacy;
-           report(result=="ready"?"已核对监听端口和来源限制":result=="eligible"?"检查通过，可以部署。":result=="absent"?"远端未发现原服务，凭据已保留。":result=="attention"?"已找回节点凭据，请核实状态后再修复。":"已卸载专属节点。");
+           if(access.HasValue&&(result=="ready"||result=="attention"))m.DynamicIp=access.Value;
+           if(result=="removed"||result=="eligible")m.DynamicIp=false;
+           report(result=="ready"?(m.DynamicIp?"已核对监听端口和动态 IP 模式。":"已核对监听端口和固定 IP 白名单。"):result=="eligible"?"检查通过，可以部署。":result=="absent"?"远端未发现原服务，凭据已保留。":result=="attention"?"已找回节点凭据，请核实状态后再修复。":"已卸载专属节点。");
          }catch(IOException){throw new InvalidOperationException("SSH 会话中断。请确认登录信息和主机指纹，再重新检查。");}
        }
      }

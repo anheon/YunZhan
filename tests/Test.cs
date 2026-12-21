@@ -63,6 +63,19 @@ public class Test {
     File.WriteAllBytes(file,ProtectedData.Protect(bytes,null,DataProtectionScope.CurrentUser));
     var migrated=Engine.Read(file).Single();
     Req(!migrated.Lightsail&&Engine.Destination(migrated).StartsWith("root@"));
+    Req(!migrated.DynamicIp);
+    var mobile=m.Copy();mobile.DynamicIp=true;mobile.RequestedDynamic=false;
+    Engine.Save(file,new List<Machine>{mobile});
+    var roundTrip=Engine.Read(file).Single();
+    Req(roundTrip.DynamicIp&&!roundTrip.RequestedDynamic.HasValue);
+    Req(Engine.Payload(roundTrip,"repair").Contains("\"access\":\"dynamic\""));
+    Req(Engine.Payload(mobile,"repair").Contains("\"access\":\"fixed\""));
+    Engine.Exchange(Fake("mobile"),roundTrip,"check",x=>{},()=>{});
+    Req(roundTrip.Ready&&roundTrip.DynamicIp);
+    MustFail(()=>Engine.Exchange(Fake("missingAccess"),roundTrip,"repair",x=>{},()=>{}));
+    MustFail(()=>Engine.Exchange(Fake("badAccess"),roundTrip,"check",x=>{},()=>{}));
+    MustFail(()=>Engine.Exchange(Fake("missingAccess"),roundTrip,"check",x=>{},()=>{}));
+    MustFail(()=>Engine.Exchange(Fake("fixed"),roundTrip,"repair",x=>{},()=>{}));
     var aws=m.Copy();aws.Lightsail=true;
     Engine.Save(file,new List<Machine>{aws});
     var restoredAws=Engine.Read(file).Single();
@@ -173,6 +186,9 @@ public class Test {
     using(var w=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
        w.WriteLine("Test banner");w.WriteLine("YZ1|check|模拟通信成功");
        string done=op=="check"?"YZ1|eligible|OK":op=="remove"?"YZ1|removed|OK":"YZ1|ready|"+new string('f',64);
+       if(op=="mobile")w.WriteLine("YZ1|access|dynamic");
+       else if(op=="badAccess")w.WriteLine("YZ1|access|unknown");
+       else if(op!="missingAccess"&&op!="check"&&op!="remove")w.WriteLine("YZ1|access|fixed");
        if(op=="duplicate")w.WriteLine(done);
        if(op=="error")w.WriteLine("YZ1|error|中断");
        w.WriteLine(op=="truncated"?"YZ1|ready|0123":done);
@@ -212,10 +228,15 @@ public class Test {
    var demo=Machine.Example();
    window.Detail(demo);Snap("detail");
    Run(demo,"check");Req(demo.Eligible);
-   Run(demo,"install");Req(demo.Ready);Snap("deployed");Snap("deployed-small",920,620);
+   window.Detail(demo);Req(window.accessChoice.IsChecked==false);
+   window.accessChoice.IsChecked=true;Snap("dynamic-option",925,620);
+   typeof(Shell).GetMethod("Run",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{demo,"install"});Pump();
+   Req(demo.Ready&&demo.DynamicIp&&window.accessChoice.IsChecked==true);Snap("deployed");Snap("deployed-small",920,620);
    typeof(Shell).GetMethod("Measure",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{demo});
    Pump();Req(demo.Speed=="3.20 MB/s");
-   Run(demo,"repair");Req(demo.Ready);
+   window.Detail(demo);window.accessChoice.IsChecked=false;Snap("switch-mode",925,620);
+   typeof(Shell).GetMethod("Run",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(window,new object[]{demo,"repair"});Pump();
+   Req(demo.Ready&&!demo.DynamicIp&&!demo.RequestedDynamic.HasValue);
    Run(demo,"remove");Req(!demo.Ready&&!demo.Eligible);
    Req(demo.Speed=="");
    Req(Engine.Read(home).Count==1);

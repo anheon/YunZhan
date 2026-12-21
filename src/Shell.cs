@@ -114,7 +114,7 @@ public class Shell:Window {
    var brand=Pad(H(Brand(),Pad(V(T("云栈",23,White,true),T("VPS  ASSISTANT",10,"#93B2E1",true)),12)),23,27,0,33);
    DockPanel.SetDock(brand,Dock.Top);sidebar.Children.Add(brand);
    var lockInfo=Pad(V(Pad(T("本地保险箱",13,"#DEE9FF",true),0,0,0,6),T("Windows 账号加密",11,"#94ADD0")),10,0);
-   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V1.4.1",10,"#7894BD",true),0,22)),23,10,0,24);
+   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V1.5.0",10,"#7894BD",true),0,22)),23,10,0,24);
    DockPanel.SetDock(foot,Dock.Bottom);sidebar.Children.Add(foot);
    nav=new StackPanel{Margin=M(14,0,14)};sidebar.Children.Add(nav);
    main=new Border{Background=B(Gray)};Grid.SetColumn(main,1);frame.Children.Add(main);
@@ -221,14 +221,16 @@ public class Shell:Window {
        var next=Engine.Upsert(nodes,existing,m);Engine.Save(Engine.StorePath,next);nodes=next;Detail(next[0]);
     },Blue,White,43,"check");
     Add(H(submit,Pad(Lite("取消",()=>{if(existing!=null)Detail(existing);else Home();}),12)),20);
-    Add(Tip("部署需要 root 权限、Python 3、OpenSSL、curl 和 nftables。只为当前 SSH 来源 IPv4 放行所选端口。云厂商如有额外入站规则，需要另行允许该来源。"),16);
+    Add(Tip("部署需要 root 权限、Python 3、OpenSSL、curl 和 nftables。检查通过后可选择固定或动态 IP 模式。云防火墙需另行配置。"),16);
  }
  ProgressBar workBar;
  void Busy(bool flag){busy=flag;nav.IsEnabled=!flag;main.IsEnabled=!flag;if(workBar!=null){workBar.Visibility=flag?Visibility.Visible:Visibility.Collapsed;workBar.IsIndeterminate=flag;}}
  Button ExportButton(Machine m){
     return Btn(m.Demo?"预览配置":"导出配置",()=>Export(m),Blue,White,42,"down");
  }
+ internal CheckBox accessChoice;
  public void Detail(Machine m){
+    accessChoice=null;
     Page("我的服务器",m.Name,m.Demo?"离线演示  /  模拟结果，不联网、不写入真实档案":(m.Lightsail?"admin@":"root@")+m.Host+"   ·   SSH "+m.Ssh+"   ·   UDP "+m.Port);
     var top=Split(H(Tile("server"),Pad(Heading("私人节点   ·   HY2","国内直连，境外通过单一节点访问"),14)),Chip(m.State,m.Ready||m.Eligible));
     var info=Cols(new[]{1d,1.15,1},V(T("服务器系统",12,Muted),Pad(T(m.OS==""?"尚未检测":m.OS,14,Ink,true),0,7)),
@@ -242,7 +244,29 @@ public class Shell:Window {
     if(m.Ready)action.Children.Add(Pad(Lite("下载测速",()=>Measure(m),"speed"),10));
     if(!m.Demo)action.Children.Add(Pad(Btn("编辑档案",()=>Edit(m),White,Muted),6));
     if(m.Demo)action.Children.Add(Pad(Btn("重置演示",()=>{ResetDemo();Detail(m);},White,Muted),10));
-    Add(Card(V(top,Pad(info,0,23),Pad(action,0,23)),White,24));
+    var overview=V(top,Pad(info,0,23));
+    if((m.Eligible||m.HasProfile||m.Ready)&&!m.Missing&&!m.Legacy){
+       bool deploying=m.Eligible;
+       accessChoice=new CheckBox{Content="动态 IP 模式",IsChecked=m.DynamicIp,FontSize=14,FontWeight=FontWeights.SemiBold,Foreground=B(Ink),VerticalContentAlignment=VerticalAlignment.Center};
+       var hint=T("",13,Muted);
+       var switchMode=Lite("应用模式",()=>Run(m,"repair"));
+       switchMode.Visibility=Visibility.Collapsed;
+       action.Children.Insert(0,Pad(switchMode,0,0,10));
+       Action describe=()=>{
+          bool wide=accessChoice.IsChecked==true;
+          bool changing=!deploying&&wide!=m.DynamicIp;
+          switchMode.Visibility=changing?Visibility.Visible:Visibility.Collapsed;
+          foreach(UIElement control in action.Children)if(control!=switchMode)control.Visibility=changing?Visibility.Collapsed:Visibility.Visible;
+          string apply=deploying?"部署时生效。":changing?"点「应用模式」确认后生效。":"";
+          hint.Text=apply+(wide?"任意 IPv4 均可连接此 UDP 端口，仍需节点密码。适合校园网或热点。":"仅允许本次 SSH 的公网 IPv4。更换网络后可能需要更新白名单。");
+          hint.Foreground=B(wide?"#95520C":Muted);
+       };
+       accessChoice.Checked+=delegate{describe();};accessChoice.Unchecked+=delegate{describe();};describe();
+       var status=deploying?"部署选项":m.DynamicIp?"上次核对 · 动态 IP":"上次核对 · 固定 IP";
+       overview.Children.Add(Pad(Card(V(Split(accessChoice,T(status,12,Muted)),Pad(hint,0,7)),"#F4F7FC",13,10,false),0,17));
+    }
+    overview.Children.Add(Pad(action,0,18));
+    Add(Card(overview,White,22));
     var log=V(Split(T("运行记录",16,Ink,true),T(m.Demo?"模拟环境":"本机记录",12,Muted)));
     workBar=new ProgressBar{Height=4,Visibility=Visibility.Collapsed,Background=B("#E5EFFF"),Foreground=B(Blue),BorderThickness=new Thickness(0),Margin=M(0,12,0,0)};
     log.Children.Add(workBar);
@@ -265,12 +289,12 @@ public class Shell:Window {
     }else if(m.Legacy)Add(Tip("这是 1.0 部署的节点，缺少文件校验清单。当前版本仅检查、测速和导出。"),14);
     else if(m.HasProfile||m.Ready){
        var controls=H(Lite("检查并修复",()=>Run(m,"repair")),Pad(Btn(m.Demo?"模拟卸载":"卸载节点",()=>Run(m,"remove"),"#FFF1F0","#BB3940"),8));
-       Add(Card(Split(Pad(Heading("维护","修复时用当前公网 IP 替换白名单并重启专属服务。"),0,0,8),controls)),15);
+       Add(Card(Split(Pad(Heading("维护","按上方选择更新来源规则并重启云栈服务。"),0,0,8),controls)),15);
     }
     if(!m.Demo&&!m.HasProfile&&!m.Pending)Add(Btn("移除本地档案",()=>{if(Ask("移除本地档案","仅移除这条本地记录，不会连接服务器。")){var next=nodes.Where(x=>x.Id!=m.Id).ToList();Engine.Save(Engine.StorePath,next);nodes=next;Home();}},Gray,Muted),14);
-    if(!m.Ready&&!m.Missing)Add(Tip(m.Demo?"此处只会播放模拟步骤。可以安全体验检查、部署、导出预览、测速与卸载。":m.Pending?"尚未收到部署结果，已保留原凭据。请用此档案重新检查，确认后再操作。":m.HasProfile?"节点凭据已保留。请先检查连接，确认是来源地址变化后再使用修复。":"首次登录时请在 OpenSSH 窗口核对服务商提供的主机指纹。检查通过后仍需单独确认，才会写入服务器。"),14);
+    if(!m.Ready&&!m.Missing)Add(Tip(m.Demo?"此处只会播放模拟步骤。可以安全体验检查、部署、导出预览、测速与卸载。":m.Pending?"尚未收到部署结果，已保留原凭据。请用此档案重新检查，确认后再操作。":m.HasProfile?"节点凭据已保留。先检查连接。如需切换访问模式，选择后点「应用模式」。":"首次登录时请在 OpenSSH 窗口核对服务商提供的主机指纹。检查通过后仍需单独确认，才会写入服务器。"),14);
  }
- void ResetDemo(){example.Eligible=false;example.State="待检查";example.Speed="";example.Note="";example.Last="";}
+ void ResetDemo(){example.DynamicIp=false;example.Eligible=false;example.State="待检查";example.Speed="";example.Note="";example.Last="";}
  TextBlock currentLog;ScrollViewer currentScroll;
  void Write(Machine m,string line){
     if(m.Note!="")m.Note+="\n";m.Note+=line;
@@ -279,21 +303,26 @@ public class Shell:Window {
  }
  async void Run(Machine m,string op){
     if(busy)return;
+    bool changeAccess=op=="install"||op=="repair";
+    bool wide=accessChoice!=null?accessChoice.IsChecked==true:m.DynamicIp;
     if(!m.Demo&&op!="check"){
-      string body=op=="install"?"将下载并校验 sing-box 1.14.10，新增 /opt/yunzhan-hy2、开机启动服务和 UDP "+m.Port+" 的来源限制。不会接管既有节点。":op=="repair"?"将用当前 SSH 来源地址替换白名单，重启云栈服务，旧地址将失去访问权限。":"将移除本工具在此主机创建的服务、防火墙项和密钥。导出的配置将失效。";
-      if(!Ask(op=="install"?"确认部署":op=="repair"?"确认修复":"确认卸载",m.Name+"  /  "+m.Host+"\n\n"+body+"\n\n仅在确认自己有权管理该主机时继续。"))return;
+      string body=op=="install"?"将下载并校验 sing-box 1.14.10，新增 /opt/yunzhan-hy2 和开机启动服务。":op=="repair"?"将更新访问规则并重启此云栈节点。":"将移除本工具在此主机创建的服务、防火墙项和密钥。导出的配置将失效。";
+      if(changeAccess)body+="\n\nUDP "+m.Port+(wide?" · 动态 IP\n此端口将允许任意 IPv4 来源，公网暴露范围扩大。保留密码认证和客户端证书指纹验证。请勿分享 YAML。":" · 固定 IP\n仅允许本次 SSH 来源公网 IPv4。其他地址将失去访问权限。")+"\n云端安全组和 SSH 规则不会自动更改。";
+      if(!Ask(op=="install"?"确认部署":op=="repair"?(wide==m.DynamicIp?"确认修复":"确认切换访问模式"):"确认卸载",m.Name+"  /  "+m.Host+"\n\n"+body+"\n\n仅在确认自己有权管理该主机时继续。"))return;
     }
+    if(changeAccess)m.RequestedDynamic=wide;
     Busy(true);
     try{
       m.Note="";Write(m,m.Demo?"演示开始 · 本轮不会联网":"请在 SSH 窗口完成验证，口令输入时不会显示。");
       if(m.Demo){
         string[] lines=op=="check"?new[]{"已识别 Debian 13","检查端口、磁盘和已安装服务","检查通过，可以部署"}:
          op=="install"?new[]{"模拟校验安装包","模拟创建证书和防火墙规则","模拟启动 HY2 节点","部署演示完成，可预览配置"}:
-         op=="repair"?new[]{"模拟更新白名单","已恢复模拟节点"}:new[]{"模拟移除服务和防火墙规则","已卸载演示节点"};
+         op=="repair"?new[]{wide?"模拟启用动态 IP":"模拟更新白名单","已恢复模拟节点"}:new[]{"模拟移除服务和防火墙规则","已卸载演示节点"};
         foreach(string line in lines){await Task.Delay(360);Write(m,line);}
         m.Eligible=op=="check"&&!m.Ready;
         m.State=op=="remove"?"已卸载":m.Eligible?"检查通过":"已部署";
-        if(op=="remove")m.Speed="";
+        if(changeAccess)m.DynamicIp=wide;
+        if(op=="remove"){m.Speed="";m.DynamicIp=false;}
       }else{
         m.Missing=false;
         await Task.Run(()=>Engine.Remote(m,op,x=>Dispatcher.Invoke(()=>Write(m,x)),
@@ -301,7 +330,7 @@ public class Shell:Window {
         if(m.Ready)Write(m,"服务端检查通过。请导出配置并实际测速，确认网络可达。");
       }
     }catch(Exception ex){m.State="需检查";m.Eligible=false;Write(m,ex.Message);}
-    finally{Finish(m);}
+    finally{m.RequestedDynamic=null;Finish(m);}
  }
  void Finish(Machine m){
     m.Last=DateTime.Now.ToString("yyyy-MM-dd HH:mm");Busy(false);
@@ -358,17 +387,21 @@ public class Shell:Window {
        Engine.Save(Engine.StorePath,all);nodes=all;banner="恢复完成，已有记录未修改。";Servers();}
  }
  public void Help(){
-    Page("使用指南","使用指南","云栈 1.4.1   /   Windows x64");
+    Page("使用指南","使用指南","云栈 1.5.0   /   Windows x64");
     Add(Card(V(Heading("开源许可与源码","© 2026 YunZhan contributors  ·  AGPL-3.0-only  ·  本软件不提供担保。可按许可证条款修改和再分发。"),
-      Pad(H(Lite("查看许可",()=>Process.Start("https://github.com/anheon/YunZhan/blob/v1.4.1/LICENSE")),
-        Pad(Lite("获取对应源码",()=>Process.Start("https://github.com/anheon/YunZhan/tree/v1.4.1")),12)),0,14))));
+      Pad(H(Lite("查看许可",()=>Process.Start("https://www.gnu.org/licenses/agpl-3.0.html")),
+        Pad(Lite("定位源码包",()=>{
+          string zip=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SOURCE.zip");
+          Engine.Check(File.Exists(zip),"发行包的 SOURCE.zip 位于程序目录。自行编译时，请查看构建所用的源码目录。");
+          Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),"/select,\""+zip+"\"");
+        }),12)),0,14))));
     Add(Card(V(Heading("首次使用","先在工作台试用离线演示。真实部署仅面向自己有权管理的干净主机。"),
       Item("1","准备主机","推荐全新 Debian 12 / 13，需有公网 IPv4、systemd、Python 3.11+、curl、tar、ip、nft、ss 与 OpenSSL。Lightsail Debian 请勾选 admin 登录并选择区域私钥，其他主机使用 root。"),
       Item("2","保存档案并检查","输入地址和端口，可选本地私钥。核实首次连接的主机指纹，若指纹变化或出现安全警告，请停止并找服务商核实。"),
-      Item("3","确认部署","服务端从官方 GitHub 下载固定版本 sing-box 并校验 SHA-256。检查失败不会替换已有服务。云厂商安全组需要允许自己的公网地址访问所选 UDP 端口。"),
+      Item("3","确认部署","服务端从官方 GitHub 下载固定版本 sing-box 并校验 SHA-256。检查失败不会替换已有服务。请按访问模式核对云防火墙的 UDP 入站范围。"),
       Item("4","使用配置","导出 YAML 并在 Clash Verge 订阅页作为本地文件导入。选择这个订阅和规则模式。不要覆盖旧订阅，配置文件含节点密码。"))),16);
     Add(Card(V(Heading("排查与清理","先检查防火墙、安全组和当前公网 IPv4 是否发生变化。"),
-     Item("5","换了网络","用原档案重新检查，确认后执行修复以更新来源 IP。如果 SSH 登录方式变了，可在档案中重新选择密钥。"),
+     Item("5","换了网络","固定 IP 模式可用「检查并修复」更新白名单。校园网可勾选动态 IP 后点「应用模式」，切换无需重装，云端安全组仍需单独核对。"),
       Item("6","卸载节点","移除 Windows 应用会保留本地档案和远端服务。若要停用节点，请先在对应档案中选择「卸载节点」。"),
      Item("7","退出与隐私","没有后台常驻、开机自启或遥测。仅服务器端 HY2 服务在部署后自动启动。测速会访问 Cloudflare，其他本地功能无需联网。"))),16);
  }

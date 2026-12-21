@@ -32,6 +32,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           path: |
-            dist/YunZhan-v1.4.1-Setup-x64.exe
-            dist/YunZhan-v1.4.1-win-x64.zip
+            dist/YunZhan-v1.5.0-Setup-x64.exe
+            dist/YunZhan-v1.5.0-win-x64.zip
             dist/SHA256SUMS.txt

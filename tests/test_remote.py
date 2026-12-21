@@ -56,6 +56,80 @@ class Remote(unittest.TestCase):
         if self.req['key']:self.assertNotIn(self.req['key'],capture.getvalue())
         self.assertNotIn(self.req['proof'],capture.getvalue())
         return capture.getvalue()
+    def test_dynamic_roaming(self):
+        self.req['access']='dynamic'
+        self.assertIn('YZ1|access|dynamic',self.runstep('install'))
+        folder=self.m['ROOT']
+        cfg=json.loads((folder/'config.json').read_text())
+        self.assertEqual((folder/'peer').read_text(),'dynamic')
+        self.assertFalse(any('source_ip_cidr' in r for r in cfg['route']['rules']))
+        self.assertTrue(any(r.get('ip_is_private') for r in cfg['route']['rules']))
+        self.assertTrue(cfg['inbounds'][0]['tls']['enabled'])
+        self.assertEqual(cfg['inbounds'][0]['users'][0]['password'],self.req['key'])
+        self.assertIn('meta nfproto ipv4 udp dport 39184 counter accept',(folder/'firewall').read_text())
+        self.calls.clear()
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.8.8 12000 1.2.3.4 22'}):
+            self.req['access']='fixed'  # restored older backup must discover actual mode
+            self.assertIn('YZ1|access|dynamic',self.runstep('check'))
+            self.assertFalse(self.calls)
+            self.req['access']='dynamic'
+            self.assertIn('YZ1|ready|',self.runstep('repair'))
+            self.assertEqual(json.loads((folder/'config.json').read_text()),cfg)
+        self.runstep('remove')
+        self.assertFalse(folder.exists())
+    def switch_modes(self,mode):
+        self.m['clean_host']=lambda *a:mode
+        self.runstep('install')
+        root=self.m['ROOT']
+        old={p.name:p.read_bytes() for p in root.iterdir()}
+        cfg=json.loads(old['config.json'])
+        self.req.update(access='dynamic',key='')
+        self.assertIn('YZ1|access|dynamic',self.runstep('repair'))
+        self.assertTrue(self.m['own'](self.req))
+        fw=(root/'firewall').read_text()
+        self.assertNotIn('ip saddr',fw)
+        self.assertIn('udp dport 39184 counter accept',fw)
+        self.assertNotIn('51820',fw)
+        self.assertEqual('add rule ip yz_hy2 inbound' in fw,mode=='isolated')
+        cfg['route']['rules'].pop(0)
+        self.assertEqual(json.loads((root/'config.json').read_text()),cfg)
+        self.req['access']='fixed'
+        self.assertIn('YZ1|access|fixed',self.runstep('repair'))
+        self.assertTrue(self.m['own'](self.req))
+        for p in root.iterdir():self.assertEqual(old[p.name],p.read_bytes(),p.name)
+    def test_switch_filter(self):self.switch_modes('filter')
+    def test_switch_isolated(self):self.switch_modes('isolated')
+    def test_switch_rollback(self):
+        for prior,target in [('fixed','dynamic'),('dynamic','fixed')]:
+            self.req['access']=prior
+            self.runstep('install')
+            folder=self.m['ROOT']
+            old={p:p.read_bytes() for p in folder.iterdir()}
+            self.req['access']=target
+            self.healthy=False
+            with self.assertRaises(self.m['Failure']):self.runstep('repair')
+            self.assertEqual(old,{p:p.read_bytes() for p in folder.iterdir()})
+            self.healthy=True
+            self.assertIn('YZ1|access|'+prior,self.runstep('check'))
+            self.runstep('remove')
+    def test_invalid_access_mode(self):
+        for v in ('public','',None,1,True):
+            self.req['access']=v
+            with self.assertRaises(self.m['Failure']):self.runstep('install')
+        self.assertFalse(self.calls)
+    def test_switch_rejects_modified_firewall(self):
+        self.runstep('install')
+        (self.m['ROOT']/'firewall').write_bytes(b'changed')
+        self.req['access']='dynamic'
+        self.calls.clear()
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertFalse(self.calls)
+    def test_guard_wireguard(self):
+        exec(self.oldclean,self.m)
+        self.m['out']=lambda *args:'wg0' if 'wireguard' in args else ''
+        self.req['access']='dynamic'
+        with self.assertRaisesRegex(self.m['Failure'],'WireGuard'):self.runstep('install')
+        self.assertFalse(self.calls)
     def test_readonly(self):
         self.assertIn('eligible',self.runstep('check'))
         self.assertFalse(self.calls)
@@ -370,7 +444,8 @@ class Remote(unittest.TestCase):
         self.m['healthy']=manual_change
         with self.assertRaises(self.m['Failure']):self.runstep('repair')
         self.assertEqual(config.read_bytes(),b'manual edit')
-    def health(self,pids=(42,),source='8.8.4.4',dport=39184,allow=True,drop=True,isolated=False,legacy=False):
+    def health(self,pids=(42,),source='8.8.4.4',dport=39184,allow=True,drop=True,isolated=False,legacy=False,dynamic=False,proto="ipv4"):
+        if dynamic:self.req["access"]="dynamic"
         self.m['clean_host']=lambda *a:'isolated' if isolated else 'filter'
         self.runstep('install')
         if legacy:
@@ -386,6 +461,9 @@ class Remote(unittest.TestCase):
             family,table,chain=('ip','yz_hy2','inbound') if isolated else ('inet','filter','input')
             exp=[dict(match=dict(left=dict(payload=dict(protocol='ip',field='saddr')),op='==' if verdict=='accept' else '!=',right=source)),
                  dict(match=dict(left=dict(payload=dict(protocol='udp',field='dport')),op='==',right=dport)),{verdict:None}]
+            if dynamic:
+                exp=exp[1:]
+                if not isolated:exp.insert(0,dict(match=dict(left=dict(meta=dict(key='nfproto')),op='==',right=proto)))
             rules.append(dict(rule=dict(family=family,table=table,chain=chain,comment=tag,expr=exp)))
         def child(args,**kw):
             if args[0]=='ss':output=''.join('UNCONN 0 0 0.0.0.0:39184 0.0.0.0:* users:(("sing-box",pid=%d,fd=9))\n'%pid for pid in pids)
@@ -396,6 +474,12 @@ class Remote(unittest.TestCase):
         for key in ['isup','udp','out','healthy','call']:self.m[key]=self.original[key]
         with patch('subprocess.run',side_effect=child),patch('time.sleep'):
             return self.m['healthy'](self.req)
+    def test_dynamic_filter_health(self):self.assertTrue(self.health(dynamic=True,drop=False))
+    def test_dynamic_family_number(self):self.assertTrue(self.health(dynamic=True,drop=False,proto=2))
+    def test_dynamic_isolated_health(self):self.assertTrue(self.health(dynamic=True,drop=False,isolated=True))
+    def test_dynamic_reject_ipv6(self):self.assertFalse(self.health(dynamic=True,drop=False,proto="ipv6"))
+    def test_dynamic_extra_drop(self):self.assertFalse(self.health(dynamic=True))
+    def test_dynamic_wrong_port(self):self.assertFalse(self.health(dynamic=True,drop=False,dport=39185))
     def test_real_health_loop(self):self.assertTrue(self.health())
     def test_isolated_healthy(self):self.assertTrue(self.health(isolated=True,allow=False))
     def test_legacy_filter(self):self.assertTrue(self.health(drop=False,legacy=True))

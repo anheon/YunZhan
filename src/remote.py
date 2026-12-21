@@ -29,6 +29,7 @@ def call(*args,seconds=35,ok=True,stdin=None):
 def out(*args):
     return call(*args).stdout.decode('utf-8','replace').strip()
 def valid(data):
+    need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
     need(data['act'] in ['check','install','repair','remove'],'未知操作')
     need(type(data['port']) is int and 1024<=data['port']<=65535,'UDP 端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
@@ -50,6 +51,7 @@ def replace_file(path,content):
     fd,tmp=tempfile.mkstemp(dir=path.parent,prefix='.yz-write-')
     try:
         with os.fdopen(fd,'wb') as f:
+            if path==ROOT/'firewall':os.chmod(tmp,0o700)
             f.write(content);f.flush();os.fsync(f.fileno())
         os.replace(tmp,path)
     finally:Path(tmp).unlink(missing_ok=True)
@@ -90,7 +92,8 @@ def own(data,expected_files=None):
     need(m['id']==data['id'] and m['port']==data['port'] and m['check']==data['proof'],'现有服务不属于此档案，请恢复原始备份')
     need({p.name for p in ROOT.iterdir()}==set(ASSETS)|{'owner.json'},'目录中出现其他文件或文件缺失，已停止，未改动服务')
     seen=inventory(ROOT)
-    need(sha(UNIT.read_bytes())==m['unit'] and seen['firewall']==m['fw'],'服务与防火墙脚本已被修改，停止操作')
+    fw_digest=m['fw'] if expected_files is None else expected_files['firewall']
+    need(sha(UNIT.read_bytes())==m['unit'] and seen['firewall']==fw_digest,'服务与防火墙脚本已被修改，停止操作')
     if 'files' in m:
         need(seen==(m['files'] if expected_files is None else expected_files),'主机上的程序、配置、证书或白名单已变化，无法安全操作')
     else:
@@ -143,31 +146,35 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 '''
-def fwtext(port,mode,tag):
+def fwtext(port,mode,tag,dynamic=False):
     # The standalone chain affects only this UDP port. Never flush existing rules.
     base='''#!/bin/bash
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 peer=$(cat /opt/yunzhan-hy2/peer)
-[[ "$peer" =~ ^[0-9.]+$ ]]
 '''
+    base+=('[[ "$peer" == dynamic ]]\n' if dynamic else '[[ "$peer" =~ ^[0-9.]+$ ]]\n')
     if mode=='filter':
+        rules=('insert rule inet filter input meta nfproto ipv4 udp dport @PORT@ counter accept comment "@TAG@"' if dynamic else
+               'insert rule inet filter input ip saddr != $peer udp dport @PORT@ counter drop comment "@TAG@"\n'
+               'insert rule inet filter input ip saddr $peer udp dport @PORT@ counter accept comment "@TAG@"')
         code='''if [ "$1" = apply ]; then
     if nft list chain inet filter input | grep -q 'comment "@TAG@"'; then exit 1; fi
     nft -f - <<EOF
-insert rule inet filter input ip saddr != $peer udp dport @PORT@ counter drop comment "@TAG@"
-insert rule inet filter input ip saddr $peer udp dport @PORT@ counter accept comment "@TAG@"
+@RULES@
 EOF
 else
     nft -a list chain inet filter input | awk '/comment "@TAG@"/ && $NF ~ /^[0-9]+$/ {print $NF}' | while read -r h; do nft delete rule inet filter input handle "$h"; done
 fi
 '''
     else:
+        rules=('add rule ip yz_hy2 inbound udp dport @PORT@ counter accept comment "@TAG@"' if dynamic else
+               'add rule ip yz_hy2 inbound ip saddr != $peer udp dport @PORT@ drop comment "@TAG@"')
         code='''if [ "$1" = apply ]; then
     nft -f - <<EOF
 create table ip yz_hy2
 add chain ip yz_hy2 inbound { type filter hook input priority -10; policy accept; }
-add rule ip yz_hy2 inbound ip saddr != $peer udp dport @PORT@ drop comment "@TAG@"
+@RULES@
 EOF
 else
     if nft -j list table ip yz_hy2 2>/dev/null | python3 -c '
@@ -186,14 +193,15 @@ sys.exit(0 if ok else 1)
     fi
 fi
 '''
-    return base+code.replace('@TAG@',tag).replace('@PORT@',str(port))
+    return base+code.replace('@RULES@',rules).replace('@TAG@',tag).replace('@PORT@',str(port))
+def source_rule(peer):
+    return [] if peer=='dynamic' else [{'source_ip_cidr':[peer+'/32'],'invert':True,'action':'reject'}]
 def server(data,peer,cert,key):
     return dict(log={'level':'error'},dns={'servers':[{'type':'local','tag':'local'}],'strategy':'ipv4_only'},
         inbounds=[dict(type='hysteria2',listen='0.0.0.0',listen_port=data['port'],users=[dict(name='private',password=data['key'])],
             tls=dict(enabled=True,alpn=['h3'],certificate=[cert],key=[key]))],
         outbounds=[{'type':'direct','tag':'web'}],
-        route={'default_domain_resolver':'local','rules':[
-            {'source_ip_cidr':[peer+'/32'],'invert':True,'action':'reject'},
+        route={'default_domain_resolver':'local','rules':source_rule(peer)+[
             {'action':'resolve','strategy':'ipv4_only'},
             {'ip_is_private':True,'action':'reject'},
             {'ip_cidr':['0.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.254.0.0/16','198.18.0.0/15','224.0.0.0/4','240.0.0.0/4',os.environ['SSH_CONNECTION'].split()[2]+'/32'],'action':'reject'}],
@@ -217,7 +225,8 @@ def matching_rules(data):
     isolated='add rule ip yz_hy2 inbound' in (ROOT/'firewall').read_text()
     legacy='files' not in json.loads((ROOT/'owner.json').read_text())
     location=('ip','yz_hy2','inbound') if isolated else ('inet','filter','input')
-    required=['drop'] if isolated else ['accept'] if legacy else ['accept','drop']
+    dynamic=source=='dynamic'
+    required=['accept'] if dynamic else ['drop'] if isolated else ['accept'] if legacy else ['accept','drop']
     found=[]
     for entry in json.loads(out('nft','-n','-j','list','ruleset'))['nftables']:
         rule=entry.get('rule',{})
@@ -231,7 +240,11 @@ def matching_rules(data):
         def includes(protocol,field,op,value):
             payload={'protocol':protocol,'field':field}
             return any(m.get('left',{}).get('payload')==payload and m.get('op')==op and m.get('right')==value for m in matches)
-        if not includes('ip','saddr','==' if verdict=='accept' else '!=',source):return False
+        if dynamic:
+            if len(matches)!=(1 if isolated else 2):return False
+            if not isolated and not any(m.get('left')=={'meta':{'key':'nfproto'}} and m.get('op')=='=='
+                and m.get('right') in ('ipv4',2) for m in matches):return False
+        elif not includes('ip','saddr','==' if verdict=='accept' else '!=',source):return False
         if not includes('udp','dport','==',data['port']):return False
         found.append(verdict)
     return sorted(found)==required
@@ -281,13 +294,13 @@ def deploy(data,peer,arch,mode):
         call('openssl','req','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-x509','-nodes','-days','1095','-subj','/CN=yunzhan.invalid','-addext','subjectAltName=DNS:yunzhan.invalid','-addext','basicConstraints=critical,CA:FALSE','-keyout',tmp/'key','-out',tmp/'cert.pem')
         save(tmp/'config.json',json.dumps(server(data,peer,(tmp/'cert.pem').read_text(),(tmp/'key').read_text())))
         call(tmp/'sing-box','check','-c',tmp/'config.json')
-        fw=fwtext(data['port'],mode,'yz-hy2-'+data['id'][:12])
+        fw=fwtext(data['port'],mode,'yz-hy2-'+data['id'][:12],peer=='dynamic')
         save(tmp/'firewall',fw,0o700)
         call('bash','-n',tmp/'firewall')
         save(tmp/'peer',peer)
         manifest=inventory(tmp)
         save(tmp/'owner.json',json.dumps(dict(id=data['id'],port=data['port'],check=data['proof'],unit=sha(unit_text().encode()),fw=sha(fw.encode()),files=manifest)))
-        say('start','启动独立服务，仅放行本次 SSH 来源 IPv4')
+        say('start','启动独立服务，允许任意 IPv4 访问所选 UDP 端口，仍需节点密码' if peer=='dynamic' else '启动独立服务，仅放行本次 SSH 来源 IPv4')
         need(not os.path.lexists(UNIT) and not os.path.lexists(ROOT) and not udp(data['port']),'安装前环境已变化，已停止')
         created=[]
         # Refuse a late collision, including changes made while the package downloaded.
@@ -314,6 +327,7 @@ def deploy(data,peer,arch,mode):
                 ROOT.rmdir()
             rollback_notice('已撤销本次部署')
             raise
+    say('access','dynamic' if peer=='dynamic' else 'fixed')
     say('ready',fp)
 def repair(data,peer):
     config=ROOT/'config.json'
@@ -322,11 +336,21 @@ def repair(data,peer):
     owner=ROOT/'owner.json'
     owner_old=owner.read_bytes()
     new=json.loads(old)
-    new['route']['rules'][0]['source_ip_cidr']=[peer+'/32']
+    previous=prev.decode().strip()
+    firewall=ROOT/'firewall'
+    oldfw=firewall.read_bytes()
+    mode='isolated' if b'add rule ip yz_hy2 inbound' in oldfw else 'filter'
+    switching=(previous=='dynamic')!=(peer=='dynamic')
+    nextfw=fwtext(data['port'],mode,'yz-hy2-'+data['id'][:12],peer=='dynamic').encode() if switching else oldfw
+    rules=new['route']['rules']
+    prior=source_rule(previous)
+    need(rules[:len(prior)]==prior and not any('source_ip_cidr' in r for r in rules[len(prior):]),'原来源规则无法确认，未修改')
+    new['route']['rules']=source_rule(peer)+rules[len(prior):]
+    if switching:call('bash','-n',stdin=nextfw)
     proposed=json.dumps(new).encode()
     fresh=json.loads(owner_old)
     expected=fresh['files']
-    need(sha(old)==expected['config.json'] and sha(prev)==expected['peer'],'配置已变化，暂停修复')
+    need(sha(old)==expected['config.json'] and sha(prev)==expected['peer'] and sha(oldfw)==expected['firewall'] and sha(oldfw)==fresh['fw'],'配置已变化，暂停修复')
     def unchanged():
         need(own(data,expected) and owner.read_bytes()==owner_old,'修复期间文件已变化，已暂停，请手动检查')
     def update(path,content):
@@ -338,6 +362,7 @@ def repair(data,peer):
     call('systemctl','stop',SERVICE)
     need(stable_state(SERVICE)!='active','服务仍在运行，未写入新配置')
     try:
+        if switching:update(firewall,nextfw)
         update(config,proposed)
         update(ROOT/'peer',peer.encode())
         unchanged()
@@ -348,24 +373,28 @@ def repair(data,peer):
         fp=certificate()
         need(fp==data['pin'],'修复期间证书已变化，已暂停操作')
         unchanged()
+        fresh['fw']=expected['firewall']
         replace_file(owner,json.dumps(fresh).encode())
     except BaseException:
         unchanged()
         call('systemctl','stop',SERVICE)
         need(stable_state(SERVICE)!='active','未确认停止，无法安全恢复，请核对服务状态')
+        if switching:update(firewall,oldfw)
         update(config,old)
         update(ROOT/'peer',prev)
         unchanged()
         if previously_up:
             call('systemctl','start',SERVICE)
             need(healthy(data),'旧配置已写回，服务仍需手工检查')
-        rollback_notice('已恢复原白名单和配置')
+        rollback_notice('已恢复原访问模式和配置')
         raise
+    say('access','dynamic' if peer=='dynamic' else 'fixed')
     say('ready',fp)
 def main(data):
     valid(data)
     peer=str(ipaddress.IPv4Address(os.environ['SSH_CONNECTION'].split()[0]))
     need(ipaddress.ip_address(peer).is_global,'仅支持经公网 IPv4 直连 SSH')
+    target='dynamic' if data.get('access')=='dynamic' else peer
     arch,ram,free=oscheck()
     lock=None
     lock_path=Path('/run/lock/yunzhan-hy2.lock')
@@ -379,8 +408,11 @@ def main(data):
             need(certificate()==data['pin'],'与原节点证书指纹不符，未执行维护')
         if data['act']=='remove':
             erase(data);say('removed','专属服务已移除');return
-        if data['act']=='repair':repair(data,peer);return
-        changed=(ROOT/'peer').read_text().strip()!=peer
+        if data['act']=='repair':
+            repair(data,target);return
+        current=(ROOT/'peer').read_text().strip()
+        say('access','dynamic' if current=='dynamic' else 'fixed')
+        changed=current not in ('dynamic',peer)
         if changed or not healthy(data):
             reason='出口地址有变化。可用修复功能更新白名单' if changed else '节点异常。可用修复功能检查并重启'
             if data['act']=='check' and data.get('pending')==1 and not data.get('pin'):
@@ -396,7 +428,7 @@ def main(data):
     need(data['act'] in ['check','install'],'没有找到此档案的专属服务')
     mode=clean_host(data['port'],ram,free)
     if data['act']=='check':say('eligible','可以部署');return
-    deploy(data,peer,arch,mode)
+    deploy(data,target,arch,mode)
 def login_context(args):
     if not args:return
     need(len(args)==4 and all(x.isdecimal() and 1<=int(x)<=65535 for x in (args[1],args[3])),'SSH 连接信息无效')
