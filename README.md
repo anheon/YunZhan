@@ -2,7 +2,7 @@
 
 **在一个 Windows 窗口里管理自己的 Debian VPS，比较从本机到节点的网络表现，并导出 Mihomo 配置。**
 
-开发预览版 · Windows x64 · 中文界面 · [使用指南](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
+v2.0.1 · Windows x64 · 中文界面 · [使用指南](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
 
 ![云栈 2.0 离线演示，显示四种协议的独立管理入口](docs/preview.png)
 
@@ -39,7 +39,7 @@
 - Debian 12 或 13，amd64 或 arm64，独立公网 IPv4、systemd、Python 3.11+、curl、tar、OpenSSL、ip、ss、nft、bash。以 root 登录或使用 Lightsail 的 admin 和免密 sudo。
 - 固定来源为默认值。动态 IP 会扩大指定服务端口的 IPv4 来源范围。请按需单独限制云防火墙。
 - 1.5 的档案会在首次启动时复制到新版档案。请先备份，迁移后重新检查节点。旧版无法管理新增协议，请勿交替写入同一台主机。
-- 安装版和便携版共用当前 Windows 账号的本机数据。二进制文件未签名。预览版建议优先使用便携包。请核对 SHA-256。
+- 安装版和便携版共用当前 Windows 账号的本机数据。二进制文件未签名。首次体验建议使用便携包。请核对 SHA-256。
 - 已在 Debian 13 隔离网络内验证四协议同时监听及数据传输。公网性能、真实防火墙共存与完整部署流程仍需验证。请勿上传真实配置、密钥、备份、监控数据库或完整日志。[安全与隐私](SECURITY.md)
 
 ## 从源码构建
