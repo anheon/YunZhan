@@ -488,4 +488,72 @@ class Remote(unittest.TestCase):
     def test_missing_drop_rule(self):self.assertFalse(self.health(drop=False))
     def test_wrong_source(self):self.assertFalse(self.health(source='8.8.4.5'))
     def test_wrong_port(self):self.assertFalse(self.health(dport=39185))
+    def lifecycle(self,kind):
+        net='tcp' if kind in ('vless','anytls') else 'udp'
+        self.req.update(kind=kind,domain='example.org',pin='a'*64)
+        self.m.update(KIND=kind,NET=net,TABLE='yz_'+kind,PREFIX='yz-'+kind+'-',REQUEST=self.req,
+                      SERVICE='yunzhan-'+kind+'.service')
+        original=self.fake
+        def invoke(*cmd,**kw):
+            if cmd[:2]==('openssl','pkey'):
+                self.assertEqual(len(kw['stdin']),48)
+                return types.SimpleNamespace(returncode=0,stdout=b'A'*44)
+            return original(*cmd,**kw)
+        self.m['call']=invoke
+        with patch('socket.getaddrinfo',return_value=[(0,0,0,0,('8.8.8.8',443))]):
+            reply=self.runstep('install')
+        self.assertIn('YZ1|ready|',reply)
+        self.assertEqual('YZ1|public|' in reply,kind in ('wg','vless'))
+        root=self.m['ROOT']
+        unit=self.m['UNIT'].read_text()
+        self.assertIn('/opt/yunzhan-'+kind+'/',unit)
+        self.assertIn('IPAccounting=yes',unit)
+        fw=(root/'firewall').read_text()
+        self.assertIn('yz-'+kind+'-',fw)
+        self.assertIn(net+' dport ',fw)
+        config=json.loads((root/'config.json').read_text())
+        if kind=='wg':
+            self.assertNotIn('inbounds',config)
+            self.assertEqual(config['endpoints'][0]['peers'][0]['allowed_ips'],['10.89.0.2/32'])
+            self.assertFalse(config['endpoints'][0]['system'])
+        else:
+            inbound=config['inbounds'][0]
+            self.assertEqual(inbound['type'],'hysteria2' if kind=='hy2' else kind)
+            if kind=='vless':
+                self.assertEqual(inbound['users'][0]['flow'],'xtls-rprx-vision')
+                self.assertEqual(inbound['tls']['reality']['handshake']['server'],'8.8.8.8')
+            if kind=='anytls':self.assertNotIn('alpn',inbound['tls'])
+        self.req.update(key='',access='dynamic')
+        self.assertIn('YZ1|stopped',self.runstep('stop'))
+        for action in ['start','restart','repair']:
+            self.assertIn('YZ1|ready|',self.runstep(action))
+        self.assertEqual((root/'peer').read_text(),'dynamic')
+        self.assertIn('YZ1|removed',self.runstep('remove'))
+        self.assertFalse(root.exists())
+    def test_v2_hy2(self):self.lifecycle('hy2')
+    def test_v2_wg(self):self.lifecycle('wg')
+    def test_v2_vless(self):self.lifecycle('vless')
+    def test_v2_anytls(self):self.lifecycle('anytls')
+    def test_v2_wrong_owner_stop(self):
+        self.runstep('install')
+        self.req.update(pin='b'*64,key='')
+        self.calls.clear()
+        with self.assertRaises(self.m['Failure']):self.runstep('stop')
+        self.assertNotIn('systemctl',self.calls)
+    def test_v2_sibling_filter(self):
+        self.m['sibling_tables']={'yz_wg'}
+        item={'family':'ip','name':'inbound','hook':'input','table':'yz_wg'}
+        self.m['out']=lambda *a:json.dumps({'nftables':[{'chain':item}]})
+        self.assertEqual(self.m['filter_mode'](),'isolated')
+        item['table']='unmanaged'
+        with self.assertRaises(self.m['Failure']):self.m['filter_mode']()
+    def test_v2_vless_private_site(self):
+        self.m['KIND']='vless'
+        self.req['domain']='example.org'
+        with patch('socket.getaddrinfo',return_value=[(0,0,0,0,('127.0.0.1',443))]):
+            with self.assertRaises(self.m['Failure']):self.runstep('install')
+        self.assertFalse(self.m['ROOT'].exists())
+    def test_v2_undeclared_sibling(self):
+        self.m['REQUEST']={'siblings':{'../bad':'x'}}
+        with self.assertRaises(self.m['Failure']):self.m['siblings']()
 if __name__=='__main__':unittest.main(verbosity=2)

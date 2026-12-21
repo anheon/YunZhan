@@ -12,6 +12,9 @@
 | --- | --- |
 | src/Shell.cs、src/Art.xaml | WPF 页面、确认窗口和导航 |
 | src/Engine.cs | 档案、SSH 传输、配置生成与测速 |
+| src/Workspace.cs、Operations.cs | 首页、监控、部署和批量管理 |
+| src/Protocols.cs、Client.cs、SpeedTest.cs | 协议模型、Mihomo 导出和测速 |
+| src/DataCenter.cs、Backup.cs、History.cs | 档案迁移、备份、历史和保留周期 |
 | src/remote.py | 嵌入程序的 Debian 管理脚本模板 |
 | src/icon.ps1、src/YunZhan.ico | 图标生成脚本和构建资源 |
 | tests/Test.cs | Windows 进程通信、DPAPI 和离线界面测试 |
