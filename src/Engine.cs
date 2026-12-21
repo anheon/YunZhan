@@ -187,7 +187,7 @@ rules:
         m.Pin=value;m.State="需检查";m.Eligible=m.Missing=m.Pending=false;return;
     }
     if(result=="stopped"&&(op=="stop"||op=="check")&&m.HasProfile&&m.Pin==value){
-        m.State="已停止";m.Pending=false;return;
+        m.State="已停止";m.Eligible=m.Missing=m.Pending=false;return;
     }
     if(result=="ready"&&(op=="install"||op=="repair"||op=="check"||op=="start"||op=="restart"||op=="upgrade")&&Regex.IsMatch(value??"",@"\A[a-f0-9]{64}\z")){
         Check(!m.HasProfile||m.Pin==value,"证书指纹已变化，请先核实。已保留原档案。");
@@ -195,6 +195,10 @@ rules:
     }
     if(result=="absent"&&op=="check"&&m.HasProfile){
         m.State="未发现服务";m.Missing=true;m.Eligible=m.Pending=false;return;
+    }
+    if(result=="notinstalled"&&value=="OK"&&op=="check"&&m.Pending&&!m.HasProfile){
+        // The old attempt left no service. A new port still needs a full preflight.
+        m.State="待检查";m.Eligible=m.Missing=m.Pending=m.DynamicIp=false;return;
     }
     if(result=="eligible"&&op=="check"){
         Check(!m.HasProfile,"服务器上没有找到已记录的节点。已保留原档案，请核实主机。");
@@ -277,7 +281,7 @@ rules:
       string kind=pieces[1],v=pieces[2].Replace(m.Password,"***");
       if(kind=="public"){Check(pub==null&&Machine.KeyOK(m.Kind,v),"节点公钥异常");pub=v;continue;}
       if(op=="stats"&&kind=="unit"){report("unit:"+v);continue;}
-      if(kind=="sample"||kind=="stopped"||kind=="eligible"||kind=="ready"||kind=="removed"||kind=="absent"||kind=="attention"){
+      if(kind=="sample"||kind=="stopped"||kind=="eligible"||kind=="ready"||kind=="removed"||kind=="absent"||kind=="attention"||kind=="notinstalled"){
          if(result!=null)error="收到多条完成信息，请重新检查。";
          result=kind;value=v;continue;
       }
@@ -295,7 +299,9 @@ rules:
     }
     int code=status();
     Check(error==null&&code==0,error??("登录或远程步骤未完成。请核对 SSH 指纹、端口、Python 3 和"+(m.Lightsail?" admin 免密 sudo 权限。":" root 权限。")));
-    if(result=="ready"||result=="attention")Check(access.HasValue,"缺少访问模式回执，请重新检查。");
+    bool reportsMode=result=="ready"||result=="attention"||result=="stopped";
+    if(reportsMode)Check(access.HasValue,"缺少访问模式回执，请重新检查。");
+    if(result=="notinstalled")Check(!access.HasValue&&pub==null&&!legacy,"部署状态回执冲突，请重新检查。");
     if(result=="ready"&&(op=="install"||op=="repair"))
         Check(access==(m.RequestedDynamic??m.DynamicIp),"访问模式与请求不一致，请重新检查。");
     if(op=="stats"){Check(result=="sample","没有收到监控数据");report("sample:"+value);return;}
@@ -303,8 +309,9 @@ rules:
        Check(pub!=null&&(String.IsNullOrEmpty(m.PublicKey)||m.PublicKey==pub),"节点公钥缺失或变化");
     AcceptReply(m,op,result,value,code);
     if(pub!=null&&result!="removed")m.PublicKey=pub;m.OS=os;m.Capacity=capacity;m.Legacy=legacy;
-    if(access.HasValue&&(result=="ready"||result=="attention"))m.DynamicIp=access.Value;
+    if(reportsMode)m.DynamicIp=access.Value;
     if(result=="removed"||result=="eligible")m.DynamicIp=false;
+    if(result=="notinstalled"){report("未发现本次部署的服务或残留。可返回管理页更换端口并重新预检。");return;}
     report(result=="stopped"?"服务已停止。":result=="ready"?(m.DynamicIp?"已核对监听端口和动态 IP 模式。":"已核对监听端口和固定 IP 白名单。"):result=="eligible"?"检查通过，可以部署。":result=="absent"?"远端未发现原服务，凭据已保留。":result=="attention"?"已找回节点凭据，请核实状态后再修复。":"已卸载专属节点。");
 
  }

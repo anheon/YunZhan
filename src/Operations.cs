@@ -146,7 +146,10 @@ public partial class Shell {
                 try{
                     await Execute(batch,root,n,op=="install"?"check":op,op=="install"?null:wide,echo);
                     if(op=="install")Engine.Check(n.Eligible,"已有服务，请先核对档案。");
-                    passed.Add(n);status.Text=op=="upgrade"?n.Note:n.State;
+                    passed.Add(n);
+                    if(op=="check"&&!root.Demo&&!n.InUse&&!n.Eligible)
+                        status.Text="未发现本次部署的服务，可返回管理页更换端口并重新预检。";
+                    else status.Text=op=="upgrade"?n.Note:n.State;
                 }catch(Exception ex){
                     echo(ex.Message);failed.Add(n);if(!root.Demo)n.State="需检查";n.Eligible=false;
                 }
