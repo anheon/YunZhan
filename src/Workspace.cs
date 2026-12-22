@@ -122,7 +122,7 @@ public partial class Shell {
         Add(Split(T("协议管理",18,Ink,true),list.Any(x=>x.InUse)?(UIElement)Btn("全部检查",()=>RunGroup(m,list.Where(n=>n.InUse).ToList(),"check"),Gray,Blue,34,"check"):T("选择协议开始部署",13,Muted)),14);
         foreach(var n in list){
             string hint=n.Ready?"已部署":n.Pending?"待确认":n.InUse?n.State:n.Eligible?"可部署":"未部署";
-            string meta=n.Net+"  /  "+n.Port+"    "+(n.InUse?(n.DynamicIp?"动态 IP":"固定 IP"):"");
+            string meta=n.Net+"  /  "+n.Port+"    "+(n.InUse?n.AccessLabel:"");
             var row=Cols(new[]{1.25,1,1.15},V(T(n.Label,16,Ink,true),Pad(T(meta,12,Muted),0,6)),Chip(hint,n.Ready),
                 V(T(n.Speed==""?"未测速":n.Speed,14,Ink,true),Pad(T(n.Last==""?"暂无记录":n.Last,11,Muted),0,4)));
             Add(Card(Split(row,Actions(n.Ready?Lite("测速",()=>Bench(m,n)):null,

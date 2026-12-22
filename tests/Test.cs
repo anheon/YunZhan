@@ -75,6 +75,8 @@ public class Test {
     MustFail(()=>Engine.Exchange(Fake("missingAccess"),roundTrip,"repair",x=>{},()=>{}));
     MustFail(()=>Engine.Exchange(Fake("badAccess"),roundTrip,"check",x=>{},()=>{}));
     MustFail(()=>Engine.Exchange(Fake("missingAccess"),roundTrip,"check",x=>{},()=>{}));
+    Req(!roundTrip.AccessKnown&&!roundTrip.RepairDynamic);
+    roundTrip.RequestedDynamic=true;
     MustFail(()=>Engine.Exchange(Fake("fixed"),roundTrip,"repair",x=>{},()=>{}));
     var aws=m.Copy();aws.Lightsail=true;
     Engine.Save(file,new List<Machine>{aws});
@@ -225,6 +227,57 @@ public class Test {
         Req(db.Csv().Contains("daily,"+History.Local(midnight)+",86400,10,"));
     }
  }
+ static void TestReviewFixes(){
+    var machine=Machine.New();machine.Host="1.2.3.4";machine.Name="Test";
+    var list=machine.Instances();var wg=list[1];
+    wg.Pin=new string('f',64);wg.State="已部署";wg.DynamicIp=true;
+    var restored=Engine.Merge(new List<Machine>(),new List<Machine>{machine.DeepCopy()}).Single().Instances()[1];
+    Req(restored.DynamicIp&&!restored.AccessKnown&&!restored.RepairDynamic);
+    Req(restored.AccessLabel=="访问模式未确认");
+    MustFail(()=>Engine.Exchange(Fake("sourceChanged"),restored,"check",x=>{},()=>{}));
+    Req(!restored.AccessKnown&&!restored.RepairDynamic&&Engine.Payload(restored,"repair").Contains("\"access\":\"fixed\""));
+    restored.RequestedDynamic=true;
+    Req(Engine.Payload(restored,"repair").Contains("\"access\":\"dynamic\""));
+    restored.RequestedDynamic=null;
+    Engine.Exchange(Fake("stoppedDynamic"),restored,"check",x=>{},()=>{});
+    Req(restored.AccessKnown&&restored.RepairDynamic);
+    MustFail(()=>Engine.Exchange(Fake("sourceChanged"),restored,"check",x=>{},()=>{}));
+    Req(!restored.AccessKnown&&!restored.RepairDynamic);
+    Engine.Exchange(Fake("stoppedFixed"),restored,"check",x=>{},()=>{});
+    Req(restored.AccessKnown&&!restored.RepairDynamic);
+
+    var rows=new List<Machine>{machine};
+    var edit=machine.DeepCopy();edit.Host="8.8.8.8";
+    MustFail(()=>Engine.Upsert(rows,machine,edit));
+    Engine.AcceptReply(wg,"remove","removed","OK",0);
+    wg.Last="old";wg.Note="old";list[2].Domain="old.example.org";
+    edit=machine.DeepCopy();edit.Ssh=2222;edit.Group="new";
+    var same=Engine.Upsert(rows,machine,edit).Single().Instances();
+    Req(same.Select(n=>n.Id).SequenceEqual(list.Select(n=>n.Id)));
+    edit.Host="8.8.8.8";
+    var next=Engine.Upsert(rows,machine,edit).Single().Instances();
+    Req(next.Count==4&&next[0].Group=="new"&&list[1].Last=="old");
+    foreach(var n in next){
+        Req(n.Owner==next[0].Id&&n.Host==edit.Host&&n.Ssh==2222);
+        Req(!list.Any(old=>n.Id==old.Id||n.Password==old.Password));
+        Req(n.Last==""&&n.Note==""&&n.Domain==""&&!n.DynamicIp&&!n.InUse);
+    }
+    string dir=Directory.CreateDirectory(Path.Combine(root,Guid.NewGuid().ToString("N"))).FullName;
+    var paths=new[]{Path.Combine(dir,"1.yaml"),Path.Combine(dir,"2.yaml")};
+    var data=new[]{"first","second"};
+    File.WriteAllText(paths[1],"existing");
+    MustFail(()=>Shell.WriteProfiles(paths,data));
+    Req(!File.Exists(paths[0])&&File.ReadAllText(paths[1])=="existing");
+    paths[1]=Path.Combine(dir,"3.yaml");
+    // Fail encoding the second file after the first has been flushed.
+    MustFail(()=>Shell.WriteProfiles(paths,new[]{"first","\ud800"}));
+    Req(!paths.Any(File.Exists));
+    MustFail(()=>Shell.WriteProfiles(new[]{paths[0],paths[0]},data));
+    Req(!File.Exists(paths[0]));
+    Shell.WriteProfiles(paths,data);
+    Req(paths.Select(p=>File.ReadAllText(p)).SequenceEqual(data));
+    Console.WriteLine("Restore mode, host replacement and multi-file export rollback OK");
+ }
  static void TestV2(){
     TestDailyTrend();
     var machine=Machine.New();machine.Host="1.2.3.4";machine.Name="Test Host";
@@ -328,6 +381,10 @@ public class Test {
     }
     using(var w=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))){
        w.WriteLine("Test banner");w.WriteLine("YZ1|check|模拟通信成功");
+       if(op=="sourceChanged"){
+           w.WriteLine("YZ1|access|fixed");w.WriteLine("YZ1|source|changed");
+           w.WriteLine("YZ1|error|出口地址有变化");return 0;
+       }
        string done=op=="check"?"YZ1|eligible|OK":op=="remove"?"YZ1|removed|OK":"YZ1|ready|"+new string('f',64);
        if(op=="notInstalled")done="YZ1|notinstalled|OK";
        else if(op=="conflictingAbsence"){w.WriteLine("YZ1|access|fixed");done="YZ1|notinstalled|OK";}
@@ -389,7 +446,7 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    TestV2();
+    TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;

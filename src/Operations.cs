@@ -67,7 +67,7 @@ public partial class Shell {
     public void Manage(Machine root,Machine n){
         Page("我的服务器",n.Label+"  /  "+root.Name,n.Net+" "+n.Port+"    ·    "+(root.Demo?"离线模拟":root.Host));
         Action<string> run=op=>RunGroup(root,new List<Machine>{n},op);
-        Add(Card(V(Split(Heading(n.State,"上次操作   "+(n.Last==""?"暂无记录":n.Last)),Chip(n.DynamicIp?"动态 IP":"固定 IP")),
+        Add(Card(V(Split(Heading(n.State,"上次操作   "+(n.Last==""?"暂无记录":n.Last)),Chip(n.AccessLabel)),
             Pad(Actions(Btn("检查连接",()=>run("check")),n.Ready?Lite("单独测速",()=>Bench(root,n)):null,
             n.Ready?Lite("导出配置",()=>Profiles(root,n)):null),0,14))));
         if(n.Missing){
@@ -80,7 +80,8 @@ public partial class Shell {
                     Persist();history.Log(root.Id,n.Label+" 已重置本地档案");Hub(root);
                 }),0,14))),12);
         }else if(!n.Legacy&&(n.HasProfile||n.Demo)){
-            var wide=Option("动态 IP 模式",n.DynamicIp);
+            var wide=Option("动态 IP 模式",n.RepairDynamic);
+            if(!n.AccessKnown)Add(Tip("当前访问模式未确认。修复默认仅允许当前 SSH 来源。如需动态 IP，请手动勾选。"),12);
             Add(Card(V(Heading("维护","启停只影响当前服务，停止后重启主机仍可能自动启动。"),
                 Pad(Actions(Lite("启动",()=>run("start")),Lite("停止",()=>run("stop")),Lite("重启",()=>run("restart")),
                     n.Ready&&!n.Demo?Lite("更新内核",()=>run("upgrade")):null,
