@@ -29,6 +29,11 @@ public partial class Machine {
  public bool Pending,Lightsail,DynamicIp;
  [ScriptIgnore] public bool? RequestedDynamic;
  [ScriptIgnore] public bool Missing;
+ [ScriptIgnore] public bool CanReset {get{return Missing&&State=="未发现服务"&&HasProfile&&!Pending;}}
+ internal void BeginCheck(){
+    Missing=Eligible=false;
+    if(HasProfile)State="需检查";
+ }
  public bool HasProfile {get{return !Demo && Regex.IsMatch(Pin??"",@"\A[0-9a-f]{64}\z");}}
  public bool Ready {get{return State=="已部署"&&(Demo||HasProfile);}}
  [ScriptIgnore] public bool AccessKnown {get{return !Missing&&!Pending&&(Ready||State=="已停止"&&(Demo||HasProfile));}}
@@ -97,7 +102,7 @@ public static partial class Engine {
    return list;
  }
  public static List<Machine> Upsert(List<Machine> list,Machine existing,Machine edited){
-    var m=edited.Copy();Validate(m);
+    var m=edited.DeepCopy();Validate(m);
     string previous=existing==null?null:existing.Id;
     if(existing!=null){
         Check(list.Any(x=>x.Id==previous)&&m.Id==previous,"原档案已变化，请重新打开。");
@@ -111,15 +116,14 @@ public static partial class Engine {
            fresh.Instances();m=fresh;
         }
     }
-    m.Eligible=false;m.Missing=false;
-    if(m.Pending||m.State=="未发现服务")m.State="需检查";
-    else if(!m.HasProfile)m.State="待检查";
+    foreach(var part in m.Instances(false))part.Reopen();
+    if(!m.Pending&&!m.HasProfile)m.State="待检查";
     var next=list.Where(x=>x.Id!=previous).ToList();
     Check(!next.Any(x=>String.Equals(x.Name,m.Name,StringComparison.OrdinalIgnoreCase)||x.Host==m.Host),"此名称或地址已有档案。");
     next.Insert(0,m);ValidateRows(next);return next;
  }
  public static Machine ForgetMissing(Machine m){
-    Check(m.Missing&&m.HasProfile&&!m.Demo,"请先重新检查并确认原服务已经移除。");
+    Check(m.CanReset,"请先重新检查并确认原服务已经移除。");
     var fresh=Machine.New();fresh.Name=m.Name;fresh.Host=m.Host;fresh.Port=m.Port;
     fresh.Ssh=m.Ssh;fresh.KeyFile=m.KeyFile;fresh.Lightsail=m.Lightsail;return fresh;
  }
@@ -185,7 +189,8 @@ rules:
    Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats"}.Contains(op),"未知操作。");
    string proof;
    using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
-   var data=new {kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=RequestedAccess(m,op)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0};
+   var data=new {kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=RequestedAccess(m,op)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0,
+       expected_public=op=="repair"&&(m.Kind=="wg"||m.Kind=="vless")?(m.PublicKey??""):""};
    return new JavaScriptSerializer().Serialize(data);
  }
  static bool RequestedAccess(Machine m,string op){
@@ -251,6 +256,7 @@ rules:
     return new ProcessStartInfo(ssh,args){WorkingDirectory=Home,CreateNoWindow=silent};
  }
  public static void Remote(Machine m,string op,Action<string> report,Action beforeChange,bool silent=false){
+    if(op=="check")m.BeginCheck();
     Authorize(m,op);
     var info=Connection(m,silent,0);
     bool hasConsole=!silent&&AllocConsole();if(hasConsole)SetConsoleTitle("云栈  ·  核对服务器指纹后再登录  ·  "+m.Host);
@@ -259,6 +265,7 @@ rules:
     }finally{if(hasConsole)FreeConsole();}
  }
  internal static void Exchange(ProcessStartInfo info,Machine m,string op,Action<string> report,Action beforeChange){
+     if(op=="check")m.BeginCheck();
      info.UseShellExecute=false;info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.StandardOutputEncoding=Encoding.UTF8;
      using(var proc=new Process{StartInfo=info}){
        Check(proc.Start(),"OpenSSH 未能启动。");
@@ -283,9 +290,7 @@ rules:
     while((line=proc.StandardOutput.ReadLine())!=null)yield return line;
     proc.WaitForExit();
  }
- static void Reply(Machine m,string op,Action<string> report,IEnumerable<string> lines,Func<int> status){
-    // A failed or incomplete check must not confirm the mode cached in a backup.
-    if(op=="check"&&m.HasProfile)m.State="需检查";
+ static void Reply(Machine m,string op,Action<string> report,IEnumerable<string> lines,Func<int> status,Func<string,bool> confirmRecovery=null){
     string pub=null;string result=null,value=null,error=null,os=m.OS,capacity=m.Capacity;bool legacy=false;bool? access=null;
     foreach(var line in lines){
       if(!line.StartsWith("YZ1|")||line.Length>320)continue;
@@ -313,14 +318,25 @@ rules:
     Check(error==null&&code==0,error??("登录或远程步骤未完成。请核对 SSH 指纹、端口、Python 3 和"+(m.Lightsail?" admin 免密 sudo 权限。":" root 权限。")));
     bool reportsMode=result=="ready"||result=="attention"||result=="stopped";
     if(reportsMode)Check(access.HasValue,"缺少访问模式回执，请重新检查。");
+    bool keyed=m.Kind=="wg"||m.Kind=="vless";
+    if(pub!=null){
+        Check(keyed&&reportsMode,"收到与本次操作不匹配的公钥。");
+        Check(String.IsNullOrEmpty(m.PublicKey)||m.PublicKey==pub,"节点公钥已变化，已保留原档案。");
+    }
     if(result=="notinstalled")Check(!access.HasValue&&pub==null&&!legacy,"部署状态回执冲突，请重新检查。");
     if(result=="ready"&&(op=="install"||op=="repair"))
         Check(access==RequestedAccess(m,op),"访问模式与请求不一致，请重新检查。");
     if(op=="stats"){Check(result=="sample","没有收到监控数据");report("sample:"+value);return;}
-    if((result=="ready"||result=="attention")&&(m.Kind=="wg"||m.Kind=="vless"))
-       Check(pub!=null&&(String.IsNullOrEmpty(m.PublicKey)||m.PublicKey==pub),"节点公钥缺失或变化");
-    AcceptReply(m,op,result,value,code);
-    if(pub!=null&&result!="removed")m.PublicKey=pub;m.OS=os;m.Capacity=capacity;m.Legacy=legacy;
+    bool recover=reportsMode&&op=="check"&&!m.HasProfile&&!m.Pending;
+    if(keyed&&(result=="ready"||result=="attention"||recover))Check(pub!=null,"节点公钥缺失。");
+    if(recover){
+        Check(!legacy&&String.IsNullOrEmpty(m.Pin)&&Regex.IsMatch(value??"",@"\A[a-f0-9]{64}\z"),"无法核对节点的身份。");
+        Check(confirmRecovery!=null&&confirmRecovery(value),"未确认恢复，已保留原档案。");
+        m.Pin=value;m.Eligible=m.Missing=false;
+        m.State=result=="stopped"?"已停止":result=="ready"?"已部署":"需检查";
+    }else AcceptReply(m,op,result,value,code);
+    if(pub!=null)m.PublicKey=pub;
+    m.OS=os;m.Capacity=capacity;m.Legacy=legacy;
     if(reportsMode)m.DynamicIp=access.Value;
     if(result=="removed"||result=="eligible")m.DynamicIp=false;
     if(result=="notinstalled"){report("未发现本次部署的服务或残留。可返回管理页更换端口并重新预检。");return;}
@@ -363,7 +379,8 @@ rules:
         throw new IOException();
     }
     bool complete;
-    public void Run(Machine m,string op,Action<string> report,Action beforeChange){
+    public void Run(Machine m,string op,Action<string> report,Action beforeChange,Func<string,bool> confirmRecovery=null){
+        if(op=="check")m.BeginCheck();
         Check(!closed,"本次连接已结束，请重新检查。");
         Authorize(m,op);
         complete=false;
@@ -378,7 +395,7 @@ rules:
                 var bytes=Encoding.UTF8.GetBytes(Request(m,op)+"\n");
                 proc.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
                 proc.StandardInput.BaseStream.Flush();
-                Reply(m,op,report,Frame(),()=>0);
+                Reply(m,op,report,Frame(),()=>0,confirmRecovery);
             }
         }catch(IOException){throw new InvalidOperationException("SSH 连接中断，未收到完整回执。请核对登录信息并重新检查。");}
         finally{if(!complete)Dispose();}

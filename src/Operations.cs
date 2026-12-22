@@ -17,7 +17,7 @@ public partial class Shell {
         {"check","检查"},{"install","部署"},{"start","启动"},{"stop","停止"},{"restart","重启"},{"upgrade","更新内核"},{"repair","检查并修复"},{"remove","卸载"}};
     static string Mode(bool wide){return wide?"动态 IP · 允许任意 IPv4 来源":"固定 IP · 仅允许当前 SSH 来源";}
     public void Deploy(Machine root,Machine only=null){
-        Page("我的服务器","部署协议",root.Name+"    /    "+(root.Demo?"离线模拟":"先检查，确认后才写入服务器"));
+        Page("我的服务器","部署协议",root.Name+"    /    "+(root.Demo?"离线模拟":"先检查，确认后才写入服务器"),root);
         var available=root.Instances().Where(x=>!x.InUse).ToList();
         if(available.Count==0){Add(Card(Heading("没有待部署协议","已有节点可以在协议管理中检查、修复或卸载。")));Add(Lite("返回管理",()=>Hub(root)),15);return;}
         var selected=new Dictionary<Machine,CheckBox>();var ports=new Dictionary<Machine,TextBox>();
@@ -53,7 +53,7 @@ public partial class Shell {
         }),Lite("返回管理",()=>Hub(root))),12);
     }
     void Batch(Machine root){
-        Page("我的服务器","批量管理",root.Name+" · 按所选顺序逐一操作");
+        Page("我的服务器","批量管理",root.Name+" · 按所选顺序逐一操作",root);
         var selection=new Dictionary<Machine,CheckBox>();
         foreach(var n in root.Instances().Where(x=>x.InUse)){
             var c=Option(n.Label+"    "+n.Net+" "+n.Port+"    "+n.State,true);
@@ -65,15 +65,16 @@ public partial class Shell {
         Add(Lite("返回管理",()=>Hub(root)),12);
     }
     public void Manage(Machine root,Machine n){
-        Page("我的服务器",n.Label+"  /  "+root.Name,n.Net+" "+n.Port+"    ·    "+(root.Demo?"离线模拟":root.Host));
+        Page("我的服务器",n.Label+"  /  "+root.Name,n.Net+" "+n.Port+"    ·    "+(root.Demo?"离线模拟":root.Host),root);
         Action<string> run=op=>RunGroup(root,new List<Machine>{n},op);
         Add(Card(V(Split(Heading(n.State,"上次操作   "+(n.Last==""?"暂无记录":n.Last)),Chip(n.AccessLabel)),
             Pad(Actions(Btn("检查连接",()=>run("check")),n.Ready?Lite("单独测速",()=>Bench(root,n)):null,
             n.Ready?Lite("导出配置",()=>Profiles(root,n)):null),0,14))));
-        if(n.Missing){
+        if(n.CanReset){
             Add(Card(V(Heading("远端未发现服务","确认主机地址无误后，可以只重置这一个协议。"),
                 Pad(Lite("备份并重置",()=>{
                     if(!Ask("重置本地凭据","当前协议将生成新凭据，不会修改主机。请确认原服务确已移除。"))return;
+                    Engine.Check(n.CanReset,"请重新检查服务状态。");
                     Engine.Snapshot(nodes);
                     n.Password=Engine.RandomHex();n.Pin=n.PublicKey=n.Speed=n.Note="";n.State="待检查";
                     n.Missing=n.Eligible=n.Pending=n.DynamicIp=n.Legacy=false;
@@ -108,7 +109,10 @@ public partial class Shell {
             else{
                 root.Prepare(n);
                 await Task.Run(()=>batch.Run(n,op,msg=>Dispatcher.Invoke(()=>{if(msg!="source:changed")echo(msg);}),
-                    ()=>Dispatcher.Invoke(()=>Engine.MarkForCheck(n,op,Persist))));
+                    ()=>Dispatcher.Invoke(()=>Engine.MarkForCheck(n,op,Persist)),
+                    pin=>Dispatcher.Invoke(()=>Ask("恢复节点的本地档案",
+                        root.Name+"  "+root.Host+"  "+n.Label+"  "+n.Port+"\n\n已核对归属及文件清单。请核对证书 SHA-256 指纹：\n"+pin+
+                        "\n\n确认后只保存本地档案，不改变远端状态，跳过此协议的部署。如需修复，请返回协议管理。"))));
                 if(n.OS!="")root.OS=n.OS;
             }
             n.Last=Stamp();
@@ -124,6 +128,10 @@ public partial class Shell {
         if(op=="remove")text+="\n\n将删除所选服务、密钥及其规则。导出的旧配置将失效，无法通过恢复备份撤销。";
         return text;
     }
+    static void AppendNote(Machine n,string line){
+        n.Note=(n.Note+"\n"+line).Trim();
+        if(n.Note.Length>3000)n.Note=n.Note.Substring(n.Note.Length-3000);
+    }
     internal async void RunGroup(Machine root,List<Machine> list,string op,bool? wide=null){
         if(busy)return;
         if(list.Count==0){MessageBox.Show("暂无所选协议，请先选择或部署。","云栈");return;}
@@ -131,7 +139,7 @@ public partial class Shell {
             MessageBox.Show("请先检查未确认的节点，旧节点仅支持只读操作。","云栈");return;
         }
         if(!root.Demo&&op!="check"&&op!="install"&&!Ask("确认"+verbs[op],ConfirmText(root,list,op,wide)))return;
-        Page("我的服务器",verbs[op]+"协议",root.Name+(root.Demo?"    /    离线模拟":"    /    如出现 SSH 窗口，请先核对主机指纹"));
+        Page("我的服务器",verbs[op]+"协议",root.Name+(root.Demo?"    /    离线模拟":"    /    如出现 SSH 窗口，请先核对主机指纹"),root);
         var bar=new ProgressBar{Minimum=0,Maximum=list.Count,Height=6,Foreground=B(Blue)};
         var logs=V();var failed=new List<Machine>();
         Add(bar);Add(logs,12);Busy(true);
@@ -143,16 +151,22 @@ public partial class Shell {
                 var status=T("正在检查…",13,Muted);
                 logs.Children.Add(Pad(Card(Split(status,Chip(n.Label)),White,15),0,8));
                 n.Note="";
-                Action<string> echo=line=>{status.Text=line;n.Note=(n.Note+"\n"+line).Trim();if(n.Note.Length>3000)n.Note=n.Note.Substring(n.Note.Length-3000);};
+                Action<string> echo=line=>{status.Text=line;AppendNote(n,line);};
                 try{
                     await Execute(batch,root,n,op=="install"?"check":op,op=="install"?null:wide,echo);
-                    if(op=="install")Engine.Check(n.Eligible,"已有服务，请先核对档案。");
-                    passed.Add(n);
-                    if(op=="check"&&!root.Demo&&!n.InUse&&!n.Eligible)
-                        status.Text="未发现本次部署的服务，可返回管理页更换端口并重新预检。";
-                    else status.Text=op=="upgrade"?n.Note:n.State;
+                    if(op=="install"&&n.InUse){
+                        status.Text="已找回 "+n.Label+" 档案，已跳过部署。"+(n.State=="需检查"?"请到协议管理核对并修复。":n.State);
+                        bar.Value++;
+                    }else{
+                        if(op=="install")Engine.Check(n.Eligible,"已有服务，请先核对档案。");
+                        passed.Add(n);
+                        if(op=="check"&&!root.Demo&&!n.InUse&&!n.Eligible)
+                            status.Text="未发现本次部署的服务，可返回管理页更换端口并重新预检。";
+                        else status.Text=op=="upgrade"?n.Note:n.State;
+                    }
                 }catch(Exception ex){
-                    echo(ex.Message);failed.Add(n);if(!root.Demo)n.State="需检查";n.Eligible=false;
+                    echo(ex.Message);if(op=="upgrade")status.Text=n.Note;
+                    failed.Add(n);if(!root.Demo){n.State="需检查";n.Missing=false;}n.Eligible=false;
                 }
                 if(!root.Demo)Persist();
                 Db(root).Log(root.Id,n.Label+" · "+(op=="install"?"预检":verbs[op])+" · "+n.State);
@@ -163,11 +177,13 @@ public partial class Shell {
                     Add(T("已取消部署。没有写入服务器。",14,Muted),12);
                 }else foreach(var n in passed){
                     var status=T(n.Label+"  正在部署",13,Ink,true);Add(status,12);
+                    n.Note="";
                     try{
-                        await Execute(batch,root,n,"install",wide,msg=>{status.Text=n.Label+"   "+msg;n.Note=msg;});
-                        status.Text=n.Label+"   已部署";
+                        await Execute(batch,root,n,"install",wide,msg=>{status.Text=n.Label+"   "+msg;AppendNote(n,msg);});
+                        status.Text=(n.Label+"   已部署\n"+n.Note).TrimEnd();
                     }catch(Exception ex){
-                        failed.Add(n);if(!root.Demo)n.State="需检查";n.Eligible=false;n.Note=ex.Message;status.Text=n.Label+"   "+ex.Message;
+                        failed.Add(n);if(!root.Demo)n.State="需检查";n.Eligible=false;
+                        AppendNote(n,ex.Message);status.Text=n.Label+"   "+n.Note;
                     }
                     if(!root.Demo)Persist();Db(root).Log(root.Id,n.Label+" · 部署 · "+n.State);bar.Value++;
                 }

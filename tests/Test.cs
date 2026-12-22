@@ -227,6 +227,145 @@ public class Test {
         Req(db.Csv().Contains("daily,"+History.Local(midnight)+",86400,10,"));
     }
  }
+ static void TestRecheckAndRecovery(){
+    var host=Machine.New();host.Host="1.2.3.4";host.Name="Test";
+    var wg=host.Instances()[1];wg.Pin=new string('f',64);
+    Engine.AcceptReply(wg,"check","absent","",0);
+    Req(wg.CanReset);
+    var edit=host.DeepCopy();edit.Ssh=2222;
+    var changed=Engine.Upsert(new List<Machine>{host},host,edit).Single().Instances()[1];
+    Req(!changed.Missing&&!changed.CanReset&&wg.CanReset);
+    MustFail(()=>Engine.Exchange(Fake("sourceChanged"),wg,"check",x=>{},()=>{}));
+    Req(!wg.Missing&&!wg.CanReset&&wg.HasProfile);
+    MustFail(()=>Engine.ForgetMissing(wg));
+    Engine.AcceptReply(wg,"check","absent","",0);
+    using(var closed=new Engine.Batch(()=>Fake("batch"))){
+        closed.Dispose();
+        MustFail(()=>closed.Run(wg,"check",x=>{},()=>{}));
+        Req(!wg.Missing&&!wg.CanReset);
+    }
+    var snapshot=Machine.New();snapshot.Host=host.Host;snapshot.Name=host.Name;
+    var child=snapshot.Instances()[1];
+    int prompts=0;
+    Func<string,bool> accept=pin=>{prompts++;return pin==new string('f',64);};
+    using(var batch=new Engine.Batch(()=>Fake("batchRecover"))){
+        MustFail(()=>batch.Run(child,"check",x=>{},()=>{},accept)); // missing public key
+        Req(prompts==0&&!child.InUse);
+        MustFail(()=>batch.Run(child,"check",x=>{},()=>{},pin=>false));
+        Req(!child.InUse&&child.PublicKey=="");
+        batch.Run(child,"check",x=>{},()=>{},accept);
+        Req(prompts==1&&child.HasProfile&&!child.Ready&&child.State=="已停止"&&!child.Eligible);
+        Req(child.DynamicIp&&child.PublicKey==new string('A',43)+"=");
+        child.Pin=new string('e',64);
+        MustFail(()=>batch.Run(child,"check",x=>{},()=>{},accept));
+        Req(prompts==1&&child.Pin==new string('e',64));
+    }
+    foreach(var state in new[]{"attention","ready"}){
+        var item=Machine.New();item.Host=host.Host;item.Name=host.Name;
+        using(var batch=new Engine.Batch(()=>Fake("batchSnapshot"+state))){
+            MustFail(()=>batch.Run(item,"check",x=>{},()=>{},pin=>false));
+            Req(!item.InUse&&!item.Ready&&!item.Eligible);
+            batch.Run(item,"check",x=>{},()=>{},accept);
+            Req(item.HasProfile&&item.InUse&&!item.Eligible&&item.Ready==(state=="ready"));
+            if(state=="attention")Req(item.State=="需检查"&&!item.AccessKnown&&!item.RepairDynamic);
+        }
+    }
+    Req(prompts==3);
+    foreach(var item in host.Instances().Where(x=>x.Kind=="wg"||x.Kind=="vless")){
+        item.Pin=new string('f',64);
+        string known=new string('A',43)+(item.Kind=="wg"?"=":"");
+        item.PublicKey=known;
+        Req(Engine.Payload(item,"repair").Contains("\"expected_public\":\""+known+"\""));
+        using(var batch=new Engine.Batch(()=>Fake("batchChanged"+item.Kind))){
+            MustFail(()=>batch.Run(item,"check",x=>{},()=>{},accept));
+            Req(item.PublicKey==known&&!item.AccessKnown&&item.State=="需检查");
+            batch.Run(item,"check",x=>{},()=>{},accept);
+            Req(item.State=="已停止"&&item.PublicKey==known);
+        }
+    }
+    Req(prompts==3);
+    Console.WriteLine("Recheck, snapshot confirmation and stopped key validation OK");
+ }
+ static void TestClockCorrection(){
+    var t=new DateTimeOffset(DateTime.Today.AddHours(12)).ToUnixTimeSeconds();
+    using(var db=new History(true)){
+        string id="clock";
+        long future=t+40*86400;
+        db.Record(id,new Sample{At=future,Boot="one",Rx=100});
+        db.Record(id,new Sample{At=future+10,Boot="one",Rx=600});
+        var reset=new Sample{At=t,Boot="one",Cpu=42,Rx=700};
+        db.Record(id,reset);
+        Req(db.Last(id).Cpu==42&&!reset.RateKnown&&reset.Delta==-1);
+        Req(db.Total(id)==-1&&db.Total(id,true)==-1);
+        Req(db.Series(id,1,10,t).Single()[1]=="42");
+        db.Record(id,new Sample{At=t,Boot="one",Rx=900});
+        db.Record(id,new Sample{At=t+5,Boot="one",Rx=750});
+        Req(db.Last(id).Down==10&&db.Last(id).RateKnown&&db.Total(id)==50&&db.Total(id,true)==50);
+        id="repeat";
+        db.Record(id,new Sample{At=t,Boot="one",Cpu=90,Rx=1000});
+        db.Record(id,new Sample{At=t+5,Boot="one",Cpu=90,Rx=1050});
+        db.Record(id,new Sample{At=t+10,Boot="one",Cpu=90,Rx=1100});
+        db.Record(id,new Sample{At=t+5,Boot="one",Cpu=10,Rx=1120});
+        var resetRow=db.Series(id,1,10,t+5).Last();
+        Req(!db.Last(id).RateKnown&&resetRow[1]=="10"&&resetRow[4]==null);
+        db.Record(id,new Sample{At=t+10,Boot="one",Cpu=10,Rx=1620});
+        var next=db.Series(id,1,10,t+10).Last();
+        Req(db.Last(id).Down==100&&next[1]=="10"&&next[4]=="100");
+        var minute=db.Series(id,60,10,t+10).Single();
+        Req(minute[1]=="58"&&minute[4]=="40");
+    }
+    var prior=Engine.Home;
+    try{
+        Engine.Home=Directory.CreateDirectory(Path.Combine(root,Guid.NewGuid().ToString("N"))).FullName;
+        Directory.CreateDirectory(Engine.Snapshots);
+        var n=Machine.New();n.Host="1.2.3.4";n.Name="old";
+        var rows=new List<Machine>{n};
+        for(int i=0;i<25;i++){
+            var filename=DateTime.Now.AddDays(2).AddSeconds(i).ToString("yyyyMMdd-HHmmss-fffffff",System.Globalization.CultureInfo.InvariantCulture);
+            Engine.ExportBackup(Path.Combine(Engine.Snapshots,filename+".yzbak"),rows);
+        }
+        var manual=Path.Combine(Engine.Snapshots,"manual.yzbak");
+        Engine.ExportBackup(manual,rows);
+        for(int i=1;i<=28;i++){
+            n.Name="new"+i;Engine.Snapshot(rows);
+            var saved=Directory.GetFiles(Engine.Snapshots,"*.yzbak").Where(p=>p!=manual).ToArray();
+            Req(saved.Length==25&&File.Exists(manual));
+            if(i==3||i==28){
+                var names=saved.Select(p=>Engine.Read(p).Single().Name).ToList();
+                Req(names.Count(v=>v=="old")==Math.Max(0,25-i));
+                for(int j=Math.Max(1,i-24);j<=i;j++)Req(names.Contains("new"+j));
+            }
+        }
+    }finally{Engine.Home=prior;}
+    Console.WriteLine("Snapshot retention, clock reset and future usage exclusion OK");
+ }
+ static void TestDownload(){
+    var score=new Score{Node="sample",Level=1,Success=100,Cold=7,Repeat=4,Jitter=1};
+    score.FinishDownload(()=>{throw new System.Net.WebException("503");});
+    Req(score.DownloadFailed&&score.Rate()=="下载未完成"&&score.Summary().Contains("成功 100%"));
+    using(var db=new History(true)){
+        db.Add("test",score.Node,score);
+        var saved=db.Recent<Score>("test",score.Node,1).Single();
+        Req(saved.DownloadFailed&&saved.Cold==7&&saved.Repeat==4&&saved.Jitter==1&&saved.Success==100);
+        Req(db.Csv().TrimEnd().EndsWith(",1,7,4,1,100,"));
+        for(int i=0;i<250;i++)db.Add("test","other",new Score{Node="other"});
+        Req(db.RecentTests(new[]{score.Node}).Single().DownloadFailed);
+        Req(db.RecentTests(new string[0]).Count==0);
+        var ids=new[]{score.Node,"second"};
+        for(int i=0;i<16;i++){
+            var id=ids[i%2];db.Add("test",id,new Score{Node=id,Cold=i});
+        }
+        var recent=db.RecentTests(ids);
+        Req(recent.Count==15&&recent.Select(s=>s.Cold).SequenceEqual(Enumerable.Range(1,15).Reverse()));
+    }
+    score.FinishDownload(()=>12.5);
+    Req(!score.DownloadFailed&&score.Speed==12.5);
+    score.FinishDownload(()=>{throw new IOException();});
+    Req(score.DownloadFailed&&score.Success==100&&score.Speed==0);
+    score.FinishDownload(()=>{throw new InvalidOperationException();});
+    Req(score.DownloadFailed&&score.Success==100);
+    Console.WriteLine("Partial downloads, per-node history filtering and CSV OK");
+ }
  static void TestReviewFixes(){
     var machine=Machine.New();machine.Host="1.2.3.4";machine.Name="Test";
     var list=machine.Instances();var wg=list[1];
@@ -364,7 +503,21 @@ public class Test {
            int i=0;string line;
            while((line=input.ReadLine())!=null){
                i++;
-               if(op=="batch"&&i==1)w.WriteLine("YZ1|error|first");
+               if(op=="batchRecover"){
+                   if(i>1)w.WriteLine("YZ1|public|"+new string('A',43)+"=");
+                   w.WriteLine("YZ1|access|dynamic");
+                   w.WriteLine("YZ1|stopped|"+new string('f',64));
+               }
+               else if(op.StartsWith("batchSnapshot")){
+                   w.WriteLine("YZ1|access|fixed");
+                   w.WriteLine("YZ1|"+op.Substring("batchSnapshot".Length)+"|"+new string('f',64));
+               }
+               else if(op.StartsWith("batchChanged")){
+                   w.WriteLine("YZ1|public|"+new string(i==1?'B':'A',42)+"A"+(op.EndsWith("wg")?"=":""));
+                   w.WriteLine("YZ1|access|fixed");
+                   w.WriteLine("YZ1|stopped|"+new string('f',64));
+               }
+               else if(op=="batch"&&i==1)w.WriteLine("YZ1|error|first");
                else if(i==3){w.WriteLine("YZ1|access|fixed");w.WriteLine("YZ1|ready|"+new string('f',64));}
                else w.WriteLine("YZ1|eligible|OK");
                if(op=="batchEOF")return 0;
@@ -446,11 +599,37 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    TestReviewFixes();TestV2();
+    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestClockCorrection();TestDownload();TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;
   }catch(Exception e){for(Exception ex=e;ex!=null;ex=ex.InnerException){Console.WriteLine(ex.GetType().FullName);try{Console.WriteLine(ex.Message);}catch{}try{Console.WriteLine(ex.StackTrace);}catch{}}return 1;}
+ }
+}
+public partial class Shell {
+ internal bool DemoPollingTest(){
+    // Even a regression cannot log in with this invalid fixture.
+    nodes.Add(new Machine{Name="offline",Host="invalid"});
+    prefs.Auto=true;
+    var demo=example;demo.State="已部署";
+    try{
+        foreach(Action open in new Action[]{()=>Hub(demo),()=>Deploy(demo),()=>Batch(demo),
+                ()=>Manage(demo,demo),()=>Profiles(demo),()=>Bench(demo)}){
+            open();nextPoll=0;Tick();
+            if(cursor!=0||!demoPage)return false;
+        }
+        Monitor(demo);nextPoll=0;Tick();
+        if(cursor!=0||sim.Last(demo.Id)==null)return false;
+        WindowState=WindowState.Minimized;nextPoll=0;Tick();
+        if(nextPoll-pollClock.ElapsedMilliseconds<290000)return false;
+        WindowState=WindowState.Normal;Tick();
+        if(nextPoll-pollClock.ElapsedMilliseconds>5000)return false;
+        var due=nextPoll;Tick();
+        if(nextPoll!=due)return false;
+        Servers();prefs.Auto=false;
+        nextPoll=pollClock.ElapsedMilliseconds+300000;Tick();
+        return !demoPage&&cursor==0&&nextPoll-pollClock.ElapsedMilliseconds<=30000;
+    }finally{WindowState=WindowState.Normal;prefs.Auto=false;nodes.Clear();}
  }
 }
 static class Util {

@@ -140,6 +140,70 @@ class Remote(unittest.TestCase):
                 self.assertIn('YZ1|access|fixed',self.runstep('check'))
                 self.assertFalse(list(self.d.glob('.yz-repair-*')))
         self.assertIn('YZ1|access|dynamic',self.runstep('repair'))
+    def test_repair_recovers_if_stop_or_followup_query_fails(self):
+        self.runstep('install')
+        self.req.update(access='dynamic',key='')
+        root=self.m['ROOT']
+        before={p:p.read_bytes() for p in root.iterdir()}
+        for failure in ('stop','show'):
+            actions=[]
+            def command(*args,**kw):
+                if args[0]=='systemctl':
+                    actions.append(args[1])
+                    if args[1]==failure:raise self.m['Failure']('stop timeout')
+                return self.fake(*args,**kw)
+            states=iter(['active','active']+(['timeout'] if failure=='show' else [])+['inactive'])
+            def state(service):
+                value=next(states)
+                if value=='timeout':raise self.m['Failure']('show timeout')
+                return value
+            with self.subTest(failure=failure),patch.dict(self.m,call=command,stable_state=state):
+                with self.assertRaisesRegex(self.m['Failure'],failure+' timeout'):self.runstep('repair')
+                self.assertEqual(actions,['stop','start'])
+                self.assertEqual(before,{p:p.read_bytes() for p in root.iterdir()})
+                self.assertFalse(list(self.d.glob('.yz-repair-*')))
+        self.assertIn('YZ1|access|dynamic',self.runstep('repair'))
+    def test_repair_unknown_after_stop_retains_stage(self):
+        self.runstep('install')
+        actions=[]
+        def command(*args,**kw):
+            if args[0]=='systemctl':actions.append(args[1])
+            return self.fake(*args,**kw)
+        def state(service):
+            if actions:raise self.m['Failure']('timeout')
+            return 'active'
+        with patch.dict(self.m,call=command,stable_state=state):
+            with self.assertRaisesRegex(self.m['Failure'],'已保留'):self.runstep('repair')
+        self.assertEqual(actions,['stop'])
+        stage,=self.d.glob('.yz-repair-*')
+        self.assertEqual((stage/'old'/'config.json').read_bytes(),(self.m['ROOT']/'config.json').read_bytes())
+    def test_repair_final_public_key_failure_rolls_back(self):
+        self.req.update(kind='wg')
+        self.m.update(KIND='wg',TABLE='yz_wg',PREFIX='yz-wg-',SERVICE='yunzhan-wg.service')
+        actions=[]
+        key_output=b'A'*44
+        def command(*args,**kw):
+            if args[:2]==('openssl','pkey'):
+                return types.SimpleNamespace(returncode=0,stdout=key_output)
+            if args[0]=='systemctl':actions.append(args[1])
+            return self.fake(*args,**kw)
+        self.m.update(call=command,stable_state=lambda _: 'inactive' if actions and actions[-1]=='stop' else 'active')
+        self.runstep('install')
+        root=self.m['ROOT']
+        before={p:p.read_bytes() for p in root.iterdir()}
+        self.req.update(access='dynamic',key='',expected_public=self.m['encode_key'](b'A'*32))
+        for key_output in (b'',b'B'*44):
+            actions.clear()
+            with self.subTest(size=len(key_output)),self.assertRaisesRegex(self.m['Failure'],'公钥'):
+                self.runstep('repair')
+            self.assertEqual(actions,['stop','start','stop','start'])
+            self.assertEqual(before,{p:p.read_bytes() for p in root.iterdir()})
+            self.assertTrue(self.m['own'](self.req))
+            self.assertFalse(list(self.d.glob('.yz-repair-*')))
+        key_output=b'A'*44
+        reply=self.runstep('repair')
+        self.assertEqual(reply.count('YZ1|public|'),1)
+        self.assertIn('YZ1|access|dynamic',reply)
     def test_repair_retains_backup_if_restore_blocked(self):
         self.runstep('install')
         root=self.m['ROOT']
@@ -454,6 +518,48 @@ class Remote(unittest.TestCase):
         reply=self.runstep('check')
         self.assertIn('YZ1|ready|'+'a'*64,reply)
         self.assertNotIn('YZ1|notinstalled|',reply)
+    def test_stopped_snapshot_without_pin(self):
+        self.req.update(kind='hy2',access='dynamic')
+        self.runstep('install')
+        self.req.update(key='',pin='a'*64)
+        self.runstep('stop')
+        self.healthy=False
+        self.calls.clear()
+        self.req.update(pin='',pending=0)
+        answer=self.runstep('check')
+        self.assertIn('YZ1|stopped|'+'a'*64,answer)
+        self.assertIn('YZ1|access|dynamic',answer)
+        self.assertFalse(self.calls)
+        self.req.update(pending=1)
+        self.assertIn('YZ1|attention|',self.runstep('check'))
+        self.req.update(pending=0)
+        owner=self.m['ROOT']/'owner.json'
+        meta=json.loads(owner.read_text())
+        del meta['files']
+        owner.write_text(json.dumps(meta))
+        with self.assertRaises(self.m['Failure']):self.runstep('check')
+    def test_snapshot_changed_source_and_failed_service(self):
+        self.req.update(kind='hy2')
+        self.runstep('install')
+        self.req.update(pin='',key='',pending=0)
+        root=self.m['ROOT']
+        before={p:p.read_bytes() for p in root.iterdir()}
+        self.calls.clear()
+        self.m['isup']=lambda:True
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.8.8 12000 1.2.3.4 22'}):
+            answer=self.runstep('check')
+            self.assertIn('YZ1|source|changed',answer)
+            self.assertIn('YZ1|attention|'+'a'*64,answer)
+        self.assertIn('YZ1|ready|',self.runstep('check'))
+        self.m.update(isup=lambda:False,stable_state=lambda _:'failed')
+        self.healthy=False
+        answer=self.runstep('check')
+        self.assertIn('YZ1|attention|'+'a'*64,answer)
+        self.assertNotIn('YZ1|ready|',answer)
+        self.assertEqual(before,{p:p.read_bytes() for p in root.iterdir()})
+        self.assertFalse(self.calls)
+        self.req['proof']='b'*64
+        with self.assertRaisesRegex(self.m['Failure'],'不属于'):self.runstep('check')
     def test_stopped_mode_from_server(self):
         self.req.update(kind='hy2',access='dynamic')
         self.runstep('install')
@@ -624,6 +730,24 @@ class Remote(unittest.TestCase):
         self.assertEqual((root/'peer').read_text(),'dynamic')
         self.assertIn('YZ1|removed',self.runstep('remove'))
         self.assertFalse(root.exists())
+    def test_install_public_key_failure_rolls_back(self):
+        for kind in ('wg','vless'):
+            with self.subTest(kind=kind):
+                self.req.update(kind=kind,domain='example.org',pending=1)
+                self.m.update(KIND=kind,NET='tcp' if kind=='vless' else 'udp',TABLE='yz_'+kind,
+                              PREFIX='yz-'+kind+'-',REQUEST=self.req,SERVICE='yunzhan-'+kind+'.service')
+                actions=[]
+                def cmd(*args,**kw):
+                    if args[0]=='systemctl':actions.append(args[1])
+                    if args[:2]==('openssl','pkey'):
+                        if 'enable' in actions:raise self.m['Failure']('pkey failed')
+                        return types.SimpleNamespace(returncode=0,stdout=b'B'*44)
+                    return self.fake(*args,**kw)
+                with patch.dict(self.m,call=cmd),patch('socket.getaddrinfo',return_value=[(0,0,0,0,('8.8.8.8',443))]):
+                    with self.assertRaisesRegex(self.m['Failure'],'pkey failed'):self.runstep('install')
+                self.assertIn('disable',actions)
+                self.assertFalse(self.m['ROOT'].exists())
+                self.assertFalse(self.m['UNIT'].exists())
     def test_v2_hy2(self):self.lifecycle('hy2')
     def test_v2_wg(self):self.lifecycle('wg')
     def test_v2_vless(self):self.lifecycle('vless')
@@ -665,6 +789,50 @@ class Remote(unittest.TestCase):
         self.sp.start()
         self.addCleanup(self.sp.stop)
         return self.m['ROOT']
+    @contextlib.contextmanager
+    def deny_archive_cleanup(self):
+        unlink=os.unlink
+        def deny(path,*args,**kw):
+            if Path(path).name=='release.tgz':raise OSError('archive cleanup failed')
+            return unlink(path,*args,**kw)
+        with patch('os.unlink',deny):
+            yield
+    def test_install_archive_cleanup_warning(self):
+        with self.deny_archive_cleanup():reply=self.runstep('install')
+        tmp,=self.d.glob('.yz-*')
+        self.assertTrue((tmp/'release.tgz').is_file())
+        self.assertIn('临时目录未能清理',reply)
+        self.assertIn(str(tmp),reply)
+        self.assertIn('YZ1|access|fixed',reply)
+        self.assertEqual(reply.count('YZ1|ready|'),1)
+        self.assertTrue(self.m['own'](self.req))
+    def test_upgrade_archive_cleanup_warning(self):
+        root=self.upgrade_fixture()
+        with self.deny_archive_cleanup():reply=self.runstep('upgrade')
+        tmp,=self.d.glob('.yz-update-*')
+        self.assertIn('临时目录未能清理',reply)
+        self.assertIn(str(tmp),reply)
+        self.assertEqual(reply.count('YZ1|ready|'),1)
+        self.assertEqual(len(self.restarts),1)
+        self.assertEqual((root/'sing-box').read_bytes(),b'NEW')
+        self.assertTrue(self.m['own'](self.req))
+    def test_install_failure_survives_archive_cleanup_error(self):
+        self.healthy=False
+        buf=io.StringIO()
+        with self.deny_archive_cleanup(),contextlib.redirect_stdout(buf):
+            with self.assertRaisesRegex(self.m['Failure'],'节点未正常监听'):self.m['main'](self.req)
+        self.assertIn('临时目录未能清理',buf.getvalue())
+        self.assertNotIn('YZ1|ready|',buf.getvalue())
+        self.assertFalse(self.m['UNIT'].exists())
+        self.assertFalse(self.m['ROOT'].exists())
+    def test_upgrade_failure_survives_archive_cleanup_error(self):
+        root=self.upgrade_fixture()
+        self.m['healthy']=lambda _:len(self.restarts)!=1
+        with self.deny_archive_cleanup():
+            with self.assertRaisesRegex(self.m['Failure'],'已核对旧内核'):self.runstep('upgrade')
+        self.assertEqual(len(self.restarts),2)
+        self.assertEqual((root/'sing-box').read_bytes(),b'FAKE')
+        self.assertTrue(self.m['own'](self.req))
     def test_upgrade_unchanged_no_restart(self):
         self.upgrade_fixture(self.m['VERSION'])
         self.assertIn('YZ1|ready|',self.runstep('upgrade'))
@@ -741,6 +909,34 @@ class Remote(unittest.TestCase):
         with self.assertRaisesRegex(self.m['Failure'],'自动恢复未完成'):self.runstep('upgrade')
         self.assertTrue((self.d/'.yunzhan-anytls-recovery'/'sing-box').exists())
         self.assertFalse(self.restarts)
+    def test_upgrade_cleanup_warning(self):
+        root=self.upgrade_fixture()
+        recovery=self.d/'.managed-recovery'
+        original=Path.unlink
+        def deny(path,*args,**kw):
+            if path==recovery/'restore.json':raise PermissionError('cleanup denied')
+            return original(path,*args,**kw)
+        with patch.object(Path,'unlink',deny):reply=self.runstep('upgrade')
+        self.assertIn('YZ1|ready|',reply)
+        self.assertIn('清理未完成',reply)
+        self.assertIn(str(recovery),reply)
+        self.assertTrue(recovery.is_dir())
+        self.assertTrue(self.m['own'](self.req))
+        self.assertEqual((root/'sing-box').read_bytes(),b'NEW')
+        with self.assertRaisesRegex(self.m['Failure'],'恢复目录'):self.runstep('upgrade')
+        self.assertEqual(len(self.restarts),1)
+    def test_upgrade_rollback_cleanup_warning(self):
+        root=self.upgrade_fixture()
+        self.m['healthy']=lambda _:len(self.restarts)!=1
+        original=Path.unlink
+        def deny(path,*args,**kw):
+            if path==self.d/'.managed-recovery'/'owner.json':raise PermissionError('cleanup denied')
+            return original(path,*args,**kw)
+        with patch.object(Path,'unlink',deny):
+            with self.assertRaisesRegex(self.m['Failure'],'已核对旧内核'):self.runstep('upgrade')
+        self.assertEqual((root/'sing-box').read_bytes(),b'FAKE')
+        self.assertTrue(self.m['own'](self.req))
+        self.assertEqual(len(self.restarts),2)
     def test_upgrade_recover(self):
         root=self.upgrade_fixture()
         before={p.name:p.read_bytes() for p in root.iterdir()}

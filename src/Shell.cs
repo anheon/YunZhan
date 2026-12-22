@@ -149,7 +149,9 @@ public partial class Shell:Window {
     var btn=Btn(H(Glyph(icon,col,19),Pad(T(section,14,col,on),13)),fn,on?"#2B63E9":Navy,col,45);
     btn.HorizontalAlignment=HorizontalAlignment.Stretch;btn.HorizontalContentAlignment=HorizontalAlignment.Left;nav.Children.Add(Pad(btn,0,1,0,5));
  }
- void Page(string section,string title,string sub){
+ bool demoPage;
+ void Page(string section,string title,string sub,Machine context=null){
+   demoPage=context!=null&&context.Demo;
    ReleaseMonitor();watching=null;paint=null;active=section;nav.Children.Clear();
    nav.Children.Add(Pad(T("管理",11,"#809ABF",true),16,0,0,12));
    Link("首页总览","home",Home);Link("我的服务器","server",Servers);Link("网络测速","speed",SpeedPage);
