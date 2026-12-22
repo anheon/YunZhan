@@ -14,8 +14,9 @@ public sealed class Score {
     public string Node,Title,When=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
     public int Level,Cold=-1,Repeat=-1,Jitter=-1,Success;
     public double Speed;
+    public bool DownloadFailed;
     public string Failure="";
-    public string Rate(){return Speed>0?Speed.ToString("0.00")+" MB/s":"—";}
+    public string Rate(){return DownloadFailed?"下载未完成":Speed>0?Speed.ToString("0.00")+" MB/s":"—";}
     public string Summary(){
         if(!String.IsNullOrEmpty(Failure))return Failure;
         return "首次 "+Ms(Cold)+"    后续 "+Ms(Repeat)+"    抖动 "+Ms(Jitter)+"    成功 "+Success+"%    "+Rate();
@@ -58,8 +59,20 @@ public sealed class Score {
         if(times.Count>1)record.Jitter=(int)times.Skip(1).Select((x,i)=>Math.Abs(x-times[i])).Average();
         if(level==0)return record;
         int size=level==1?5000000:30000000;
-        var download=Request("https://speed.cloudflare.com/__down?bytes="+size,proxy);
         report("下载 "+size/1000000+" MB 样本");
+        record.FinishDownload(()=>Download(size,proxy));
+        return record;
+    }
+    // The exit checks are complete. A failed download must not discard them.
+    internal void FinishDownload(Func<double> fetch){
+        try{Speed=fetch();DownloadFailed=false;return;}
+        catch(WebException ex){if(ex.Response!=null)ex.Response.Close();}
+        catch(IOException){}
+        catch(InvalidOperationException){}
+        Speed=0;DownloadFailed=true;
+    }
+    static double Download(int size,IWebProxy proxy){
+        var download=Request("https://speed.cloudflare.com/__down?bytes="+size,proxy);
         var timer=Stopwatch.StartNew();
         using(var resp=(HttpWebResponse)download.GetResponse())
         using(var s=resp.GetResponseStream()){
@@ -70,8 +83,7 @@ public sealed class Score {
             }
             Engine.Check(total==size,"下载未完整结束。");
         }
-        record.Speed=size/1e6/Math.Max(.001,timer.Elapsed.TotalSeconds);
-        return record;
+        return size/1e6/Math.Max(.001,timer.Elapsed.TotalSeconds);
     }
 }
 }

@@ -11,9 +11,22 @@ public static partial class Engine {
     public static void Snapshot(List<Machine> nodes){
         if(nodes.Count==0)return;
         Directory.CreateDirectory(Snapshots);
-        ExportBackup(Path.Combine(Snapshots,DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff")+".yzbak"),nodes);
-        foreach(var path in Directory.GetFiles(Snapshots,"*.yzbak").Where(p=>System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(p),@"^\d{8}-\d{6}-\d{7}\.yzbak$")).OrderByDescending(p=>p).Skip(25))
-            File.Delete(path);
+        // Sequence survives restarts and clock changes. Older automatic snapshots
+        // have only a local timestamp and sort before all sequenced ones.
+        var format=System.Globalization.CultureInfo.InvariantCulture;
+        var pattern=new System.Text.RegularExpressions.Regex(@"\A[0-9]{8}-[0-9]{6}-[0-9]{7}(?:-s([0-9]{12}))?\.yzbak\z");
+        var previous=Directory.GetFiles(Snapshots,"*.yzbak")
+            .Select(p=>new {Path=p,Match=pattern.Match(Path.GetFileName(p))})
+            .Where(x=>x.Match.Success)
+            .Select(x=>new {x.Path,Sequence=x.Match.Groups[1].Success?long.Parse(x.Match.Groups[1].Value,format):0L})
+            .OrderByDescending(x=>x.Sequence).ThenByDescending(x=>x.Path,StringComparer.Ordinal).ToList();
+        long next=previous.Count==0?1:previous[0].Sequence+1;
+        Check(next<=999999999999L,"自动快照序号已达上限，请先手动备份。");
+        string name=DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff",format)+"-s"+next.ToString("D12",format)+".yzbak";
+        string current=Path.Combine(Snapshots,name);
+        ExportBackup(current,nodes);
+        Check(Read(current).Count==nodes.Count,"未能确认本次快照，请先手动备份。");
+        foreach(var old in previous.Skip(24))File.Delete(old.Path);
     }
     // Authenticated portable archives. Verify before decrypting, never store passwords.
     static byte[] Transfer(byte[] input,string password,bool write){

@@ -108,6 +108,12 @@ public class History:IDisposable {
         return Query("SELECT data FROM events WHERE k="+Q(kind)+(id==null?"":" AND id="+Q(id))+" ORDER BY t DESC,rowid DESC LIMIT "+count)
           .Select(r=>Decode<T>(r[0])).ToList();
     }
+    internal List<Score> RecentTests(IEnumerable<string> nodeIds){
+        var ids=nodeIds.Distinct().Select(Q).ToArray();
+        if(ids.Length==0)return new List<Score>();
+        return Query("SELECT data FROM events WHERE k='test' AND id IN ("+String.Join(",",ids)+") ORDER BY t DESC,rowid DESC LIMIT 15")
+            .Select(r=>Decode<Score>(r[0])).ToList();
+    }
     public void Log(string id,string line){Add("log",id,Local(Now)+"   "+line);}
     public void Clear(){Query("BEGIN;DELETE FROM events WHERE k<>'prefs';DELETE FROM trend;DELETE FROM usage;COMMIT;VACUUM;");}
     public void Trim(Preferences p){
@@ -127,7 +133,9 @@ public class History:IDisposable {
     public void Record(string id,Sample s){
         var last=Last(id);
         long dt=last==null?0:s.At-last.At;
-        if(last!=null&&dt<=0)return;
+        if(last!=null&&dt==0)return;
+        // After clock correction the first sample is a new counter baseline.
+        if(dt<0)last=null;
         s.RateKnown=false;s.Down=0;s.Sent=0;s.Delta=-1;
         Query("BEGIN IMMEDIATE");
         try{
@@ -143,8 +151,13 @@ public class History:IDisposable {
             }
             foreach(int step in new[]{1,60,3600,86400}){
                 long bucket=step==86400?DayStart(s.At,TimeZoneInfo.Local):s.At/step*step;
+                // A repeated wall-clock second belongs to the new sample. Only
+                // the longer intervals combine observations into averages.
+                string update=step==1?
+                    "c=excluded.c,m=excluded.m,d=excluded.d,n=1,rx=excluded.rx,tx=excluded.tx,rates=excluded.rates":
+                    "c=c+excluded.c,m=m+excluded.m,d=d+excluded.d,rates=coalesce(rates,n)+excluded.rates,n=n+1,rx=rx+excluded.rx,tx=tx+excluded.tx";
                 Query("INSERT INTO trend VALUES("+Q(id)+","+step+","+bucket+","+s.Cpu+","+s.Mem+","+s.Disk+",1,"+s.Down+","+s.Sent+","+(s.RateKnown?1:0)+") "+
-                "ON CONFLICT(id,step,t) DO UPDATE SET c=c+excluded.c,m=m+excluded.m,d=d+excluded.d,rates=coalesce(rates,n)+excluded.rates,n=n+1,rx=rx+excluded.rx,tx=tx+excluded.tx");
+                    "ON CONFLICT(id,step,t) DO UPDATE SET "+update);
             }
             Query("DELETE FROM events WHERE k='last' AND id="+Q(id));Add("last",id,s);
             Query("COMMIT");
@@ -155,10 +168,10 @@ public class History:IDisposable {
     }
     public long Total(string id,bool month=false){
         string day=Day(Now);
-        return long.Parse(Query("SELECT coalesce(sum(bytes),-1) FROM usage WHERE id="+Q(id)+" AND day>="+Q(month?day.Substring(0,7)+"-01":day))[0][0]);
+        return long.Parse(Query("SELECT coalesce(sum(bytes),-1) FROM usage WHERE id="+Q(id)+" AND day BETWEEN "+Q(month?day.Substring(0,7)+"-01":day)+" AND "+Q(day))[0][0]);
     }
-    public List<string[]> Series(string id,int step,int count){
-        var rows=Query("SELECT t,c/n,m/n,d/n,rx/nullif(coalesce(rates,n),0),tx/nullif(coalesce(rates,n),0) FROM trend WHERE id="+Q(id)+" AND step="+step+" ORDER BY t DESC LIMIT "+count);
+    public List<string[]> Series(string id,int step,int count,long? through=null){
+        var rows=Query("SELECT t,c/n,m/n,d/n,rx/nullif(coalesce(rates,n),0),tx/nullif(coalesce(rates,n),0) FROM trend WHERE id="+Q(id)+" AND step="+step+(through.HasValue?" AND t<="+through.Value:"")+" ORDER BY t DESC LIMIT "+count);
         rows.Reverse();return rows;
     }
     public string Csv(){
@@ -170,7 +183,7 @@ public class History:IDisposable {
         foreach(var r in Query("SELECT id,day,bytes FROM usage ORDER BY day"))result.AppendLine(String.Join(",",r));
         result.AppendLine("\nnode_id,time_local,mode,cold_ms,repeat_ms,jitter_ms,success_pct,MBps");
         foreach(var score in Recent<Score>("test",null,100000))
-            result.AppendLine(String.Join(",",score.Node,score.When,score.Level,score.Cold,score.Repeat,score.Jitter,score.Success,score.Speed.ToString(CultureInfo.InvariantCulture)));
+            result.AppendLine(String.Join(",",score.Node,score.When,score.Level,score.Cold,score.Repeat,score.Jitter,score.Success,score.DownloadFailed?"":score.Speed.ToString(CultureInfo.InvariantCulture)));
         return result.ToString();
     }
 }

@@ -4,6 +4,7 @@ from pathlib import Path
 os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C")
 os.umask(0o077)
 import base64, uuid, socket
+from contextlib import contextmanager
 VERSION='1.14.10'
 PACKAGES={'x86_64':('amd64','735c69efe07748af75f29ab5cb6c75b233980cc8591cb8439b037e2d1d1d00ef'),
 'aarch64':('arm64','93eb704158172adbc85b44670a3dc547db43efd4613a99400e84fdc079de7578')}
@@ -314,7 +315,7 @@ def public(raw):
     need(len(value)==44,'无法生成公钥')
     return encode_key(value[-32:])
 
-def announce():
+def announce(expected_public=None):
     if KIND not in ('wg','vless'):return
     config=json.loads((ROOT/'config.json').read_text())
     if KIND=='wg':key=config['endpoints'][0]['private_key']
@@ -322,7 +323,9 @@ def announce():
         tls=config['inbounds'][0]['tls']
         need(tls['server_name']==REQUEST.get('domain'),'握手站点与档案不一致')
         key=tls['reality']['private_key']
-    say('public',public(base64.urlsafe_b64decode(key+'==')))
+    value=public(base64.urlsafe_b64decode(key+'=='))
+    need(not expected_public or expected_public==value,'节点公钥变化，请先核对原档案')
+    say('public',value)
 
 def save(p,buf,mode=0o600):
     stream=p.open('xb')
@@ -421,6 +424,16 @@ def core_source(tmp,machine,digest,exclude=None):
     download_core(tmp,machine,digest)
     return None,None
 
+@contextmanager
+def core_workspace(prefix):
+    scratch=tempfile.TemporaryDirectory(dir=ROOT.parent,prefix=prefix)
+    try:
+        yield Path(scratch.name)
+    finally:
+        # A cleanup error must not replace a verified result or the original failure.
+        try:scratch.cleanup()
+        except OSError:say('check','临时目录未能清理，请核对并妥善保管 '+scratch.name)
+
 def upgrade(data,peer,arch,free):
     exe=ROOT/'sing-box'
     owner=ROOT/'owner.json'
@@ -440,8 +453,7 @@ def upgrade(data,peer,arch,free):
     else:
         need(free>=350,'更新内核至少需要 350 MB 可用磁盘')
         machine,digest=PACKAGES[arch]
-        with tempfile.TemporaryDirectory(dir=ROOT.parent,prefix='.yz-update-') as scratch:
-            tmp=Path(scratch)
+        with core_workspace('.yz-update-') as tmp:
             candidate=tmp/'sing-box'
             shared,expected=core_source(tmp,machine,digest,exe)
             source=shared or candidate
@@ -469,10 +481,15 @@ def upgrade(data,peer,arch,free):
             backup.rename(recovery)
             saved=recovery/'sing-box'
             def cleanup():
-                saved.unlink(missing_ok=True)
-                (recovery/'restore.json').unlink(missing_ok=True)
-                (recovery/'owner.json').unlink()
-                recovery.rmdir()
+                # Cleanup runs only after the new or restored service was verified.
+                # Never replace that result with a housekeeping error.
+                try:
+                    saved.unlink(missing_ok=True)
+                    (recovery/'restore.json').unlink(missing_ok=True)
+                    (recovery/'owner.json').unlink(missing_ok=True)
+                    recovery.rmdir()
+                except OSError:
+                    say('check','清理未完成，下次更新前请手动核对恢复目录 '+str(recovery))
             try:
                 say('start','更新 sing-box '+version+' → '+VERSION+'，重启所选协议')
                 os.replace(candidate,exe)
@@ -508,15 +525,14 @@ def upgrade(data,peer,arch,free):
                     raise Failure('自动恢复未完成，已保留 '+str(recovery)+'，请手动核对') from error
                 cleanup()
                 raise Failure('更新失败，已核对旧内核和服务，原版本为 '+version) from error
-            cleanup()
             say('check','已更新至 sing-box '+VERSION)
+            cleanup()
     say('access','dynamic' if current=='dynamic' else 'fixed')
     say('ready',data['pin'])
 
 def deploy(data,peer,arch,mode):
     machine,expected=PACKAGES[arch]
-    with tempfile.TemporaryDirectory(dir='/opt',prefix='.yz-') as scratch:
-        tmp=Path(scratch)
+    with core_workspace('.yz-') as tmp:
         source,binary_hash=core_source(tmp,machine,expected)
         say('config','生成专属证书，检查服务端配置')
         call('openssl','req','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-x509','-nodes','-days','1095','-subj','/CN=yunzhan.invalid','-addext','subjectAltName=DNS:yunzhan.invalid','-addext','basicConstraints=critical,CA:FALSE','-keyout',tmp/'key','-out',tmp/'cert.pem')
@@ -551,6 +567,8 @@ def deploy(data,peer,arch,mode):
             call('systemctl','enable','--now',SERVICE)
             need(healthy(data),'节点未正常监听')
             fp=certificate()
+            # Deriving the client key is part of installation, including rollback.
+            announce()
         except BaseException:
             rollback_notice('部署未完成，撤销新增服务')
             if ours:
@@ -560,7 +578,6 @@ def deploy(data,peer,arch,mode):
                 ROOT.rmdir()
             rollback_notice('已撤销本次部署')
             raise
-    announce()
     say('access','dynamic' if peer=='dynamic' else 'fixed')
     say('ready',fp)
 def repair(data,peer):
@@ -608,11 +625,11 @@ def repair(data,peer):
         call(ROOT/'sing-box','check','-c',stage/config.name)
         unchanged()
         need(stable_state(SERVICE)==prior_state,'服务状态发生变化，未停止服务')
-        call('systemctl','stop',SERVICE)
-        need(stable_state(SERVICE)!='active','服务仍在运行，未写入新配置')
         applied=[]
         starting=False
         try:
+            call('systemctl','stop',SERVICE)
+            need(stable_state(SERVICE)!='active','服务仍在运行，未写入新配置')
             for path,before,after in changes:
                 unchanged()
                 os.replace(stage/path.name,path)
@@ -624,13 +641,18 @@ def repair(data,peer):
             need(healthy(data),'重启后未正常监听')
             fp=certificate()
             need(fp==data['pin'],'修复期间证书已变化，已暂停操作')
+            # Derive and verify the public key while the old manifest and
+            # rollback files are still available. Only then commit the change.
+            announce(data.get('expected_public'))
             unchanged()
             os.replace(stage/owner.name,owner)
         except BaseException:
             try:
                 unchanged()
                 if starting:call('systemctl','stop',SERVICE)
-                need(stable_state(SERVICE)!='active','未确认停止，无法安全恢复，请核对服务状态')
+                # A failed stop or status query may still have stopped the old service.
+                running=stable_state(SERVICE)=='active'
+                need(not running or (not applied and prior_state=='active'),'未确认停止，无法安全恢复，请核对服务状态')
                 for path,before in reversed(applied):
                     unchanged()
                     saved=backup/path.name
@@ -639,7 +661,7 @@ def repair(data,peer):
                     expected[path.name]=sha(before)
                 unchanged()
                 if prior_state=='active':
-                    call('systemctl','start',SERVICE)
+                    if not running:call('systemctl','start',SERVICE)
                     need(healthy(data),'旧配置已写回，服务仍需手工检查')
                 rollback_notice('已恢复原访问模式和配置')
             except BaseException as failure:
@@ -647,8 +669,9 @@ def repair(data,peer):
                 raise Failure('自动恢复未完成，已保留 '+str(stage)+'，请手动核对') from failure
             raise
     finally:
-        if not keep:shutil.rmtree(stage)
-    announce()
+        if not keep:
+            try:shutil.rmtree(stage)
+            except OSError:say('check','恢复目录未能清理，请核对并妥善保管 '+str(stage))
     say('access','dynamic' if peer=='dynamic' else 'fixed')
     say('ready',fp)
 def main(data):
@@ -703,13 +726,18 @@ def manage(data,peer,target,arch,ram,free):
         announce()
         say('access','dynamic' if current=='dynamic' else 'fixed')
         changed=current not in ('dynamic',peer)
-        if data['act']=='check' and data.get('pin') and not isup() and stable_state(SERVICE)=='inactive' and data.get('kind'):
+        # A pre-install snapshot can identify a service even if it is unhealthy.
+        # own() must have verified the complete manifest before offering recovery.
+        checking=data['act']=='check' and bool(data.get('kind'))
+        snapshot=(checking and not data.get('pin') and not data.get('pending')
+                  and 'files' in json.loads((ROOT/'owner.json').read_text()))
+        if checking and (data.get('pin') or snapshot) and not isup() and stable_state(SERVICE)=='inactive':
             say('stopped',certificate())
             return
         if changed or not healthy(data):
             if changed:say('source','changed')
             reason='出口地址有变化。可用修复功能更新白名单' if changed else '节点异常。可用修复功能检查并重启'
-            if data['act']=='check' and data.get('pending')==1 and not data.get('pin'):
+            if snapshot or (data['act']=='check' and data.get('pending')==1 and not data.get('pin')):
                 say('check',reason);say('attention',certificate());return
             raise Failure(reason)
         say('ready',certificate());return

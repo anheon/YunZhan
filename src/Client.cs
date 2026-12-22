@@ -70,7 +70,7 @@ public partial class Shell {
         }
     }
     public void Profiles(Machine root,Machine only=null){
-        Page("我的服务器","导出配置",root!=null&&root.Demo?"离线预览 · 不会导出真实文件":"Mihomo 本地订阅 · 国内直连，海外通过选择组切换");
+        Page("我的服务器","导出配置",root!=null&&root.Demo?"离线预览 · 不会导出真实文件":"Mihomo 本地订阅 · 国内直连，海外通过选择组切换",root);
         var selected=NodeList(root,only);if(selected.Count==0)return;
         var preview=T("",13,Muted);
         Action refresh=delegate{
@@ -110,7 +110,7 @@ public partial class Shell {
         kernel=d.FileName;return true;
     }
     public void Bench(Machine root,Machine only=null){
-        Page("网络测速","网络测速",root!=null&&root.Demo?"演示结果使用模拟值，不联网":"逐项测试当前电脑到节点的实际表现，不修改系统代理");
+        Page("网络测速","网络测速",root!=null&&root.Demo?"演示结果使用模拟值，不联网":"逐项测试当前电脑到节点的实际表现，不修改系统代理",root);
         var level=Choice(1,"快速 · 仅请求","标准 · 5 MB / 节点","深度 · 30 MB / 节点");
         var info=T("",13,Muted);
         Add(Split(Pad(info,0,0,10),level));
@@ -126,7 +126,7 @@ public partial class Shell {
         var result=V();var old=V();
         Action log=delegate{
             old.Children.Clear();
-            var records=db.Recent<Score>("test",null,250).Where(r=>selection.Keys.Any(k=>k.Id==r.Node)).Take(15);
+            var records=db.RecentTests(selection.Keys.Select(k=>k.Id));
             foreach(var row in records)old.Children.Add(Pad(V(T(row.Title+"   ·   "+row.When,13,Ink,true),T(row.Summary(),12,Muted)),0,10));
         };
         log();
@@ -140,7 +140,7 @@ public partial class Shell {
         },Blue,White,40,"speed"),root==null||!root.Demo?Lite("选择内核",()=>SelectCore()):null,
             Lite("导出配置",()=>Profiles(root,only)),root==null?null:Lite("返回管理",()=>Hub(root))),12);
         Add(result,8);Add(Card(V(T("历史记录",16,Ink,true),old)),12);
-        Add(Tip("首次与后续请求分开记录。抖动为相邻后续请求的耗时差均值。成功率只计算出口核对请求。"),12);
+        Add(Tip("首次与后续请求分开记录。抖动为相邻后续请求的耗时差均值。成功率只计算出口核对请求。下载失败时保留核对结果，该项不参与本轮推荐。"),12);
     }
     internal async void MeasureBatch(List<Machine> list,int level,StackPanel result,Action refresh){
         if(busy)return;
@@ -156,7 +156,8 @@ public partial class Shell {
                         await Task.Delay(120);int i=Array.IndexOf(Machine.Kinds,n.Kind);
                         score=new Score{Node=n.Id,Title=n.Name+" / "+n.Label,Level=level,Cold=152-i*9,Repeat=70-i*5,Jitter=4+i,Success=100,Speed=level==0?0:12.5-i*1.25};
                     }else score=await Task.Run(()=>Engine.Probe(n,kernel,msg=>Dispatcher.Invoke(()=>status.Text=msg),level));
-                    status.Text=score.Summary();n.Speed=score.Rate();done.Add(score);
+                    status.Text=score.Summary();n.Speed=score.Rate();
+                    if(!score.DownloadFailed)done.Add(score);
                 }catch(Exception ex){
                     status.Text="未完成 · "+ex.Message;n.Speed="";
                     score=new Score{Node=n.Id,Title=n.Name+" / "+n.Label+"  未完成",Level=level,Failure=ex is SourceMismatch?"固定 IP 白名单与当前 SSH 来源不符":"本次测速未完成"};

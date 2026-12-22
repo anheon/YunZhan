@@ -26,7 +26,8 @@ public partial class Shell {
         if(old!=null)Task.Run(()=>old.Dispose());
     }
     int cursor;
-    DateTime nextPoll=DateTime.MinValue;
+    readonly System.Diagnostics.Stopwatch pollClock=System.Diagnostics.Stopwatch.StartNew();
+    long nextPoll;
     readonly Dictionary<string,string> problems=new Dictionary<string,string>();
     History Db(Machine root){return root.Demo?sim:history;}
     static string Stamp(){return DateTime.Now.ToString("MM-dd HH:mm");}
@@ -72,6 +73,7 @@ public partial class Shell {
     string Warning(Machine m,Sample s){
         if(problems.ContainsKey(m.Id))return problems[m.Id];
         if(s==null)return "尚未采集 · 打开监控后可手动刷新";
+        if(s.At>History.Now)return "系统时间已回调 · 请刷新监控";
         if(History.Now-s.At>600)return "上次采集已超过 10 分钟 · 请刷新";
         if(s.Disk>=90||s.Mem>=90||s.Cpu>=90)return "资源占用超过 90% · 查看性能";
         if(m.LimitGB>0&&Db(m).Total(m.Id,true)>=m.LimitGB*.9e9)return "本月已观测流量超过提醒值的 90%";
@@ -114,7 +116,7 @@ public partial class Shell {
         Add(rows);Add(Card(Split(Heading("离线演示","不连接主机，退出后清空所有演示记录。"),Lite("打开演示",()=>select(example),"play"))),12);
     }
     public void Hub(Machine m){
-        Page("我的服务器",m.Name,m.Demo?"离线演示  /  数据为模拟值，操作不联网":m.Host+"   ·   SSH "+m.Ssh+"   "+m.OS);
+        Page("我的服务器",m.Name,m.Demo?"离线演示  /  数据为模拟值，操作不联网":m.Host+"   ·   SSH "+m.Ssh+"   "+m.OS,m);
         var list=m.Instances();
         Add(Actions(list.Any(x=>!x.InUse)?Btn("部署协议",()=>Deploy(m),Blue,White,40,"plus"):Btn("批量管理",()=>Batch(m),Blue,White,40,"box"),Lite("网络测速",()=>Bench(m),"speed"),
             Lite("导出配置",()=>Profiles(m),"down"),Lite("监控与记录",()=>Monitor(m),"pulse")));
@@ -139,15 +141,21 @@ public partial class Shell {
         var next=nodes.Where(x=>x!=m).ToList();Engine.Save(Engine.StorePath,next);nodes=next;Home();
     }
     async void Tick(){
-        if(WindowState==WindowState.Minimized)ReleaseMonitor();
-        if(busy||polling||DateTime.UtcNow<nextPoll)return;
+        bool minimized=WindowState==WindowState.Minimized;
+        long now=pollClock.ElapsedMilliseconds;
+        long interval=minimized?300000:watching==null?30000:5000;
+        if(minimized)ReleaseMonitor();
+        // On return to the foreground, shorten a pending five-minute wait.
+        else nextPoll=Math.Min(nextPoll,now+interval);
+        if(busy||polling||now<nextPoll)return;
         var target=watching;
+        if(demoPage&&(target==null||!target.Demo))return;
         if(target!=null&&target.Demo&&target!=example)return;
         if(target==null||!target.Demo){
             if(!prefs.Auto||nodes.Count==0)return;
             if(target==null)target=nodes[cursor++%nodes.Count];
         }
-        nextPoll=DateTime.UtcNow.AddSeconds(WindowState==WindowState.Minimized?300:watching==null?30:5);
+        nextPoll=now+interval;
         polling=true;
         try{await Collect(target,true);if(!busy&&paint!=null)paint();}
         catch(Exception ex){
@@ -200,14 +208,14 @@ public partial class Shell {
                 ReleaseMonitor();
                 await Task.Run(()=>Engine.Remote(copy,"stats",lines.Add,()=>{},silent));
             }
-            if(!nodes.Contains(m)||!IsLoaded||m.Host!=copy.Host||m.Ssh!=copy.Ssh)return;
+            if(demoPage||!nodes.Contains(m)||!IsLoaded||m.Host!=copy.Host||m.Ssh!=copy.Ssh)return;
             sample=Sample.Parse(lines);
         }
         Db(m).Record(m.Id,sample);problems.Remove(m.Id);
     }
     public void Monitor(Machine m){
-        Page("我的服务器",m.Name+"  /  监控",m.Demo?"离线演示 · 模拟采集":"统计所有非回环网卡的收发总量，实际账单以服务商为准。");
-        watching=m;nextPoll=DateTime.UtcNow.AddSeconds(5);
+        Page("我的服务器",m.Name+"  /  监控",m.Demo?"离线演示 · 模拟采集":"统计所有非回环网卡的收发总量，实际账单以服务商为准。",m);
+        watching=m;nextPoll=pollClock.ElapsedMilliseconds+5000;
         var box=V();var period=Choice(0,"实时记录","分钟均值","小时均值","每日均值");
         var metric=Choice(0,"CPU %","内存 %","磁盘 %","接收 KB/s","发送 KB/s");
         Action redraw=delegate{
@@ -217,7 +225,7 @@ public partial class Shell {
                 box.Children.Add(Row(Stat("CPU",s.Cpu+"%"),Stat("内存",s.Mem+"%"),Stat("磁盘",s.Disk+"%"),Stat("TCP 连接",s.Connections.ToString())));
                 box.Children.Add(Pad(Row(Stat("接收 / 秒",!s.RateKnown?"—":SizeOf(s.Down)),Stat("发送 / 秒",!s.RateKnown?"—":SizeOf(s.Sent)),
                     Stat("今日流量",SizeOf(db.Total(m.Id))),Stat("本月流量",SizeOf(db.Total(m.Id,true)))),0,10));
-                var data=db.Series(m.Id,new[]{1,60,3600,86400}[period.SelectedIndex],50);
+                var data=db.Series(m.Id,new[]{1,60,3600,86400}[period.SelectedIndex],50,History.Now);
                 var values=data.Select(x=>String.IsNullOrEmpty(x[metric.SelectedIndex+1])?-1:double.Parse(x[metric.SelectedIndex+1])/(metric.SelectedIndex>=3?1000:1)).ToArray();
                 var bars=new System.Windows.Controls.Primitives.UniformGrid{Rows=1,Height=85,Columns=Math.Max(1,values.Length)};
                 double max=metric.SelectedIndex<3?100:values.Length==0?1:Math.Max(1,values.Max());

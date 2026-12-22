@@ -96,7 +96,7 @@ public partial class Shell {
                if(!Ask("缩短保留期","超期记录将立即清除，继续吗？"))return;
             prefs=new Preferences{Theme=theme.SelectedIndex,Auto=auto.IsChecked==true,Raw=days[0],Minute=days[1],Hour=days[2],Tests=days[3],Logs=days[4]};
             history.Add("prefs","",prefs);history.Trim(prefs);Theme(prefs.Theme);main.Background=B(Gray);
-            nextPoll=DateTime.UtcNow.AddSeconds(5);banner="设置已保存";Settings();
+            nextPoll=pollClock.ElapsedMilliseconds+5000;banner="设置已保存";Settings();
         }),Lite("使用指南",Help)),10);
         Add(Card(V(Heading("内核与更新","云栈 2.0.2   ·   部署使用 sing-box 1.14.10，安装时校验发布包。不会自动升级已有节点。"),
             Pad(T(kernel==""?"测速时选择本机可信的 Mihomo 程序。本次会话内记住选择。":kernel,13,Muted),0,10),
