@@ -93,7 +93,7 @@ def replace_file(path,content):
     fd,tmp=tempfile.mkstemp(dir=path.parent,prefix='.yz-write-')
     try:
         with os.fdopen(fd,'wb') as f:
-            if path==ROOT/'firewall':os.chmod(tmp,0o700)
+            if path.name=='firewall':os.chmod(tmp,0o700)
             f.write(content);f.flush();os.fsync(f.fileno())
         os.replace(tmp,path)
     finally:Path(tmp).unlink(missing_ok=True)
@@ -583,45 +583,71 @@ def repair(data,peer):
     if switching:call('bash','-n',stdin=nextfw)
     proposed=json.dumps(new).encode()
     fresh=json.loads(owner_old)
-    expected=fresh['files']
+    expected=fresh['files'].copy()
     need(sha(old)==expected['config.json'] and sha(prev)==expected['peer'] and sha(oldfw)==expected['firewall'] and sha(oldfw)==fresh['fw'],'配置已变化，暂停修复')
     def unchanged():
         need(own(data,expected) and owner.read_bytes()==owner_old,'修复期间文件已变化，已暂停，请手动检查')
-    def update(path,content):
-        unchanged()
-        replace_file(path,content)
-        expected[path.name]=sha(content)
-    unchanged()
-    previously_up=stable_state(SERVICE)=='active'
-    call('systemctl','stop',SERVICE)
-    need(stable_state(SERVICE)!='active','服务仍在运行，未写入新配置')
+    prior_state=stable_state(SERVICE)
+    # Stage both versions on the same filesystem. Rollback must not allocate files.
+    changes=[(config,old,proposed),(ROOT/'peer',prev,peer.encode())]
+    if switching:changes.insert(0,(firewall,oldfw,nextfw))
+    stage=Path(tempfile.mkdtemp(dir=ROOT.parent,prefix='.yz-repair-'))
+    keep=False
     try:
-        if switching:update(firewall,nextfw)
-        update(config,proposed)
-        update(ROOT/'peer',peer.encode())
+        need(stage.stat().st_dev==ROOT.stat().st_dev,'无法在同一文件系统准备恢复文件，未停止服务')
+        backup=stage/'old'
+        backup.mkdir(mode=0o700)
+        for path,before,after in changes:
+            replace_file(backup/path.name,before)
+            replace_file(stage/path.name,after)
+            fresh['files'][path.name]=sha(after)
+        fresh['fw']=fresh['files']['firewall']
+        replace_file(backup/owner.name,owner_old)
+        replace_file(stage/owner.name,json.dumps(fresh).encode())
         unchanged()
-        call(ROOT/'sing-box','check','-c',config)
+        call(ROOT/'sing-box','check','-c',stage/config.name)
         unchanged()
-        call('systemctl','start',SERVICE)
-        need(healthy(data),'重启后未正常监听')
-        fp=certificate()
-        need(fp==data['pin'],'修复期间证书已变化，已暂停操作')
-        unchanged()
-        fresh['fw']=expected['firewall']
-        replace_file(owner,json.dumps(fresh).encode())
-    except BaseException:
-        unchanged()
+        need(stable_state(SERVICE)==prior_state,'服务状态发生变化，未停止服务')
         call('systemctl','stop',SERVICE)
-        need(stable_state(SERVICE)!='active','未确认停止，无法安全恢复，请核对服务状态')
-        if switching:update(firewall,oldfw)
-        update(config,old)
-        update(ROOT/'peer',prev)
-        unchanged()
-        if previously_up:
+        need(stable_state(SERVICE)!='active','服务仍在运行，未写入新配置')
+        applied=[]
+        starting=False
+        try:
+            for path,before,after in changes:
+                unchanged()
+                os.replace(stage/path.name,path)
+                applied.append((path,before))
+                expected[path.name]=fresh['files'][path.name]
+            unchanged()
+            starting=True
             call('systemctl','start',SERVICE)
-            need(healthy(data),'旧配置已写回，服务仍需手工检查')
-        rollback_notice('已恢复原访问模式和配置')
-        raise
+            need(healthy(data),'重启后未正常监听')
+            fp=certificate()
+            need(fp==data['pin'],'修复期间证书已变化，已暂停操作')
+            unchanged()
+            os.replace(stage/owner.name,owner)
+        except BaseException:
+            try:
+                unchanged()
+                if starting:call('systemctl','stop',SERVICE)
+                need(stable_state(SERVICE)!='active','未确认停止，无法安全恢复，请核对服务状态')
+                for path,before in reversed(applied):
+                    unchanged()
+                    saved=backup/path.name
+                    need(saved.read_bytes()==before,'原配置备份已变化')
+                    os.replace(saved,path)
+                    expected[path.name]=sha(before)
+                unchanged()
+                if prior_state=='active':
+                    call('systemctl','start',SERVICE)
+                    need(healthy(data),'旧配置已写回，服务仍需手工检查')
+                rollback_notice('已恢复原访问模式和配置')
+            except BaseException as failure:
+                keep=True
+                raise Failure('自动恢复未完成，已保留 '+str(stage)+'，请手动核对') from failure
+            raise
+    finally:
+        if not keep:shutil.rmtree(stage)
     announce()
     say('access','dynamic' if peer=='dynamic' else 'fixed')
     say('ready',fp)

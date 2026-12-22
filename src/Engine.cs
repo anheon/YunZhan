@@ -19,8 +19,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("2.0.1.0")]
-[assembly:AssemblyFileVersion("2.0.1.0")]
+[assembly:AssemblyVersion("2.0.2.0")]
+[assembly:AssemblyFileVersion("2.0.2.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
@@ -31,6 +31,9 @@ public partial class Machine {
  [ScriptIgnore] public bool Missing;
  public bool HasProfile {get{return !Demo && Regex.IsMatch(Pin??"",@"\A[0-9a-f]{64}\z");}}
  public bool Ready {get{return State=="已部署"&&(Demo||HasProfile);}}
+ [ScriptIgnore] public bool AccessKnown {get{return !Missing&&!Pending&&(Ready||State=="已停止"&&(Demo||HasProfile));}}
+ [ScriptIgnore] public bool RepairDynamic {get{return AccessKnown&&DynamicIp;}}
+ [ScriptIgnore] public string AccessLabel {get{return !AccessKnown?"访问模式未确认":DynamicIp?"动态 IP":"固定 IP";}}
  public void Reopen(){
     Eligible=false;Missing=false;
     if(Pending||State=="未发现服务")State="需检查";
@@ -100,8 +103,12 @@ public static partial class Engine {
         Check(list.Any(x=>x.Id==previous)&&m.Id==previous,"原档案已变化，请重新打开。");
         Check(!existing.Instances(false).Any(x=>x.InUse)||(existing.Host==m.Host&&existing.Port==m.Port),"节点未确认移除，不能替换地址或端口。");
         if(existing.Host!=m.Host){
-           m.Id=Guid.NewGuid().ToString("N");m.Password=RandomHex();
-           m.Speed=m.OS=m.Last=m.Capacity=m.Note="";m.Legacy=false;
+           // Keep the editable server fields only. Each host owns all four identities.
+           var fresh=Machine.New();
+           fresh.Name=m.Name;fresh.Host=m.Host;fresh.Port=m.Port;fresh.Ssh=m.Ssh;
+           fresh.KeyFile=m.KeyFile;fresh.Lightsail=m.Lightsail;
+           fresh.Group=m.Group;fresh.Memo=m.Memo;fresh.LimitGB=m.LimitGB;
+           fresh.Instances();m=fresh;
         }
     }
     m.Eligible=false;m.Missing=false;
@@ -178,8 +185,11 @@ rules:
    Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats"}.Contains(op),"未知操作。");
    string proof;
    using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
-   var data=new {kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=(m.RequestedDynamic??m.DynamicIp)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0};
+   var data=new {kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=RequestedAccess(m,op)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0};
    return new JavaScriptSerializer().Serialize(data);
+ }
+ static bool RequestedAccess(Machine m,string op){
+    return m.RequestedDynamic??(op=="repair"?m.RepairDynamic:m.DynamicIp);
  }
  public static void AcceptReply(Machine m,string op,string result,string value,int exitCode){
     Check(exitCode==0,"SSH 会话中断或指令执行失败。请重新检查服务器。");
@@ -274,6 +284,8 @@ rules:
     proc.WaitForExit();
  }
  static void Reply(Machine m,string op,Action<string> report,IEnumerable<string> lines,Func<int> status){
+    // A failed or incomplete check must not confirm the mode cached in a backup.
+    if(op=="check"&&m.HasProfile)m.State="需检查";
     string pub=null;string result=null,value=null,error=null,os=m.OS,capacity=m.Capacity;bool legacy=false;bool? access=null;
     foreach(var line in lines){
       if(!line.StartsWith("YZ1|")||line.Length>320)continue;
@@ -303,7 +315,7 @@ rules:
     if(reportsMode)Check(access.HasValue,"缺少访问模式回执，请重新检查。");
     if(result=="notinstalled")Check(!access.HasValue&&pub==null&&!legacy,"部署状态回执冲突，请重新检查。");
     if(result=="ready"&&(op=="install"||op=="repair"))
-        Check(access==(m.RequestedDynamic??m.DynamicIp),"访问模式与请求不一致，请重新检查。");
+        Check(access==RequestedAccess(m,op),"访问模式与请求不一致，请重新检查。");
     if(op=="stats"){Check(result=="sample","没有收到监控数据");report("sample:"+value);return;}
     if((result=="ready"||result=="attention")&&(m.Kind=="wg"||m.Kind=="vless"))
        Check(pub!=null&&(String.IsNullOrEmpty(m.PublicKey)||m.PublicKey==pub),"节点公钥缺失或变化");

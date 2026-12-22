@@ -41,6 +41,34 @@ public partial class Shell {
         using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write))
         using(var writer=new StreamWriter(file,new UTF8Encoding(false)))writer.Write(data);
     }
+    internal static void WriteProfiles(string[] paths,string[] payloads){
+        Engine.Check(paths.Length==payloads.Length&&paths.Length>0,"导出内容不完整。");
+        foreach(var path in paths)
+            Engine.Check(!File.Exists(path)&&!Directory.Exists(path),"导出目标已存在，请更换文件名。\n"+path);
+        // Reserve every destination exclusively before writing any credentials.
+        var files=new FileStream[paths.Length];
+        try{
+            for(int i=0;i<paths.Length;i++)
+                files[i]=new FileStream(paths[i],FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            var utf8=new UTF8Encoding(false,true);
+            for(int i=0;i<files.Length;i++){
+                var bytes=utf8.GetBytes(payloads[i]);
+                files[i].Write(bytes,0,bytes.Length);
+                files[i].Flush(true);
+            }
+            foreach(var file in files)file.Dispose();
+        }catch(Exception error){
+            var left=new List<string>();
+            for(int i=0;i<files.Length;i++){
+                if(files[i]==null)continue;
+                try{files[i].Dispose();}catch(IOException){}
+                try{File.Delete(paths[i]);}
+                catch(Exception){left.Add(paths[i]);}
+            }
+            if(left.Count>0)throw new IOException("导出失败，以下文件可能含有明文凭据，请手动清理。\n"+String.Join("\n",left),error);
+            throw;
+        }
+    }
     public void Profiles(Machine root,Machine only=null){
         Page("我的服务器","导出配置",root!=null&&root.Demo?"离线预览 · 不会导出真实文件":"Mihomo 本地订阅 · 国内直连，海外通过选择组切换");
         var selected=NodeList(root,only);if(selected.Count==0)return;
@@ -61,10 +89,9 @@ public partial class Shell {
                 string path=Filename("请选择新文件","YunZhan-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".yaml","Mihomo 配置|*.yaml");
                 if(path==null)return;
                 Engine.Check(Path.GetExtension(path).ToLowerInvariant()==".yaml","请使用 .yaml 扩展名。");
-                for(int i=0;i<payloads.Length;i++){
-                    string dest=split?Path.Combine(Path.GetDirectoryName(path),Path.GetFileNameWithoutExtension(path)+"-"+(i+1)+"-"+list[i].Label+".yaml"):path;
-                    NewFile(dest,payloads[i]);
-                }
+                var paths=split?list.Select((n,i)=>Path.Combine(Path.GetDirectoryName(path),
+                    Path.GetFileNameWithoutExtension(path)+"-"+(i+1)+"-"+n.Label+".yaml")).ToArray():new[]{path};
+                WriteProfiles(paths,payloads);
                 foreach(var n in list){
                     history.Add("version",n.Owner,Stamp()+"    "+n.Name+" / "+n.Label+"    "+n.Net+" "+n.Port+"    "+(split?"独立":"组合")+"导出");
                     history.Log(n.Owner,"导出 "+n.Label+" 配置");

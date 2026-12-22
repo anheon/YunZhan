@@ -99,6 +99,62 @@ class Remote(unittest.TestCase):
         for p in root.iterdir():self.assertEqual(old[p.name],p.read_bytes(),p.name)
     def test_switch_filter(self):self.switch_modes('filter')
     def test_switch_isolated(self):self.switch_modes('isolated')
+    def test_repair_no_space_during_staging(self):
+        self.runstep('install')
+        root=self.m['ROOT']
+        prior={p:p.read_bytes() for p in root.iterdir()}
+        self.req.update(access='dynamic',key='')
+        self.calls.clear()
+        original=self.m['replace_file']
+        def limited(path,content):
+            if path.name=='config.json':raise OSError(28,'disk full')
+            original(path,content)
+        with patch.dict(self.m,replace_file=limited):
+            with self.assertRaisesRegex(OSError,'disk full'):self.runstep('repair')
+        self.assertNotIn('systemctl',self.calls)
+        self.assertEqual(prior,{p:p.read_bytes() for p in root.iterdir()})
+        self.assertFalse(list(self.d.glob('.yz-repair-*')))
+        self.assertIn('YZ1|access|dynamic',self.runstep('repair'))
+    def test_repair_no_writes_needed_for_rollback(self):
+        self.runstep('install')
+        root=self.m['ROOT']
+        prior={p:p.read_bytes() for p in root.iterdir()}
+        self.req.update(access='dynamic',key='')
+        original=os.replace
+        for target in ('config.json','peer','owner.json'):
+            actions=[]
+            def command(*args,**kw):
+                if args[0]=='systemctl':actions.append(args[1])
+                return self.fake(*args,**kw)
+            def move(src,dst):
+                if dst==root/target and src.parent.name!='old':raise OSError(28,'disk full')
+                return original(src,dst)
+            def write(path,content):
+                self.assertFalse(actions,'unexpected write after stop')
+                self.original['replace_file'](path,content)
+            with self.subTest(target=target),patch.dict(self.m,call=command,replace_file=write,
+                    stable_state=lambda s:'inactive' if actions and actions[-1]=='stop' else 'active'),patch('os.replace',move):
+                with self.assertRaisesRegex(OSError,'disk full'):self.runstep('repair')
+                self.assertEqual(actions[-1],'start')
+                self.assertEqual(prior,{p:p.read_bytes() for p in root.iterdir()})
+                self.assertIn('YZ1|access|fixed',self.runstep('check'))
+                self.assertFalse(list(self.d.glob('.yz-repair-*')))
+        self.assertIn('YZ1|access|dynamic',self.runstep('repair'))
+    def test_repair_retains_backup_if_restore_blocked(self):
+        self.runstep('install')
+        root=self.m['ROOT']
+        old=(root/'firewall').read_bytes()
+        self.req.update(access='dynamic',key='')
+        original=os.replace
+        def move(src,dst):
+            if dst==root/'config.json' or (dst==root/'firewall' and Path(src).parent.name=='old'):
+                raise OSError(28,'disk full')
+            return original(src,dst)
+        with patch('os.replace',move),self.assertRaisesRegex(self.m['Failure'],'已保留') as error:
+            self.runstep('repair')
+        stage,=self.d.glob('.yz-repair-*')
+        self.assertIn(str(stage),str(error.exception))
+        self.assertEqual((stage/'old'/'firewall').read_bytes(),old)
     def test_switch_rollback(self):
         for prior,target in [('fixed','dynamic'),('dynamic','fixed')]:
             self.req['access']=prior
