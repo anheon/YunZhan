@@ -6,7 +6,7 @@ Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
     & .\build.ps1 -Test
     $binary = Get-Item -LiteralPath '.\build\YunZhan.exe'
-    if ($binary.VersionInfo.FileVersion -ne '2.0.3.0') { throw 'Release version mismatch' }
+    if ($binary.VersionInfo.FileVersion -ne '2.0.4.0') { throw 'Release version mismatch' }
     if ($DownloadNSIS) {
         if ($MakeNSIS) { throw 'Select either -DownloadNSIS or -MakeNSIS.' }
         $MakeNSIS = & .\scripts\get-nsis.ps1

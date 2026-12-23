@@ -64,6 +64,18 @@ public partial class Shell {
             Lite("重启",()=>run("restart")),Btn("卸载",()=>run("remove"),"#FFF1F0","#BB3940")),16);
         Add(Lite("返回管理",()=>Hub(root)),12);
     }
+    Machine ResetProfile(Machine root,Machine n){
+        Engine.Check(nodes.Contains(root)&&root.Instances(false).Contains(n)&&n.CanReset,"请重新检查服务状态。");
+        Engine.Snapshot(nodes);
+        var updated=root.DeepCopy();
+        var item=updated.Instances(false).Single(x=>x.Id==n.Id);
+        item.Password=Engine.RandomHex();item.Pin=item.PublicKey=item.Speed=item.Note="";item.State="待检查";
+        item.Missing=item.Eligible=item.Pending=item.DynamicIp=item.Legacy=false;
+        var next=nodes.Select(x=>x==root?updated:x).ToList();
+        Engine.Save(Engine.StorePath,next);
+        nodes=next;
+        return updated;
+    }
     public void Manage(Machine root,Machine n){
         Page("我的服务器",n.Label+"  /  "+root.Name,n.Net+" "+n.Port+"    ·    "+(root.Demo?"离线模拟":root.Host),root);
         Action<string> run=op=>RunGroup(root,new List<Machine>{n},op);
@@ -74,11 +86,9 @@ public partial class Shell {
             Add(Card(V(Heading("远端未发现服务","确认主机地址无误后，可以只重置这一个协议。"),
                 Pad(Lite("备份并重置",()=>{
                     if(!Ask("重置本地凭据","当前协议将生成新凭据，不会修改主机。请确认原服务确已移除。"))return;
-                    Engine.Check(n.CanReset,"请重新检查服务状态。");
-                    Engine.Snapshot(nodes);
-                    n.Password=Engine.RandomHex();n.Pin=n.PublicKey=n.Speed=n.Note="";n.State="待检查";
-                    n.Missing=n.Eligible=n.Pending=n.DynamicIp=n.Legacy=false;
-                    Persist();history.Log(root.Id,n.Label+" 已重置本地档案");Hub(root);
+                    var updated=ResetProfile(root,n);
+                    Hub(updated);
+                    history.Log(root.Id,n.Label+" 已重置本地档案");
                 }),0,14))),12);
         }else if(!n.Legacy&&(n.HasProfile||n.Demo)){
             var wide=Option("动态 IP 模式",n.RepairDynamic);
@@ -162,10 +172,10 @@ public partial class Shell {
                         passed.Add(n);
                         if(op=="check"&&!root.Demo&&!n.InUse&&!n.Eligible)
                             status.Text="未发现本次部署的服务，可返回管理页更换端口并重新预检。";
-                        else status.Text=op=="upgrade"?n.Note:n.State;
+                        else status.Text=!root.Demo&&(op=="upgrade"||op=="remove")?n.Note:n.State;
                     }
                 }catch(Exception ex){
-                    echo(ex.Message);if(op=="upgrade")status.Text=n.Note;
+                    echo(ex.Message);if(op=="upgrade"||op=="remove")status.Text=n.Note;
                     failed.Add(n);if(!root.Demo){n.State="需检查";n.Missing=false;}n.Eligible=false;
                 }
                 if(!root.Demo)Persist();

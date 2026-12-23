@@ -480,6 +480,99 @@ class Remote(unittest.TestCase):
         self.m['call']=cannot_stop
         with self.assertRaises(self.m['Failure']):self.runstep('remove')
         self.assertTrue(self.m['UNIT'].is_file())
+    def test_loaded_service_blocks_reset_and_preflight(self):
+        self.m['clean_host']=self.original['clean_host']
+        for state in ('loaded active running','loaded activating auto-restart','loaded failed failed','loaded'):
+            def out(*a):
+                if 'list-units' in a:return 'yunzhan-hy2.service '+state
+                if '-j' in a:return '{"nftables":[]}'
+                return ''
+            self.m['out']=out
+            for pin,pending in [('a'*64,0),('',1),('',0)]:
+                self.req.update(pin=pin,pending=pending,key='',kind='hy2')
+                with self.subTest(state=state,pin=bool(pin),pending=pending):
+                    with self.assertRaises(self.m['Failure']):self.runstep('check')
+        self.assertFalse(self.calls)
+
+    def test_absent_cached_unit(self):
+        self.req.update(pin='a'*64,key='',kind='hy2')
+        self.m['out']=lambda *a:'yunzhan-hy2.service not-found inactive dead' if 'list-units' in a else ''
+        self.assertIn('YZ1|absent|',self.runstep('check'))
+
+    def test_removal_faults_restore_and_retry(self):
+        self.req['kind']='hy2'
+        root,unit=self.m['ROOT'],self.m['UNIT']
+        for target in [root/f for f in self.m['ASSETS']+('owner.json',)]+[root,unit]:
+            with self.subTest(path=target.name):
+                self.req['pin']=''
+                self.runstep('install')
+                prior={p:p.read_bytes() for p in list(root.iterdir())+[unit]}
+                method='rmdir' if target==root else 'unlink'
+                original=getattr(Path,method)
+                def denied(p,*a,**kw):
+                    if p==target:raise PermissionError('busy')
+                    return original(p,*a,**kw)
+                with patch.object(Path,method,denied):
+                    with self.assertRaisesRegex(self.m['Failure'],'可重试卸载'):self.runstep('remove')
+                self.assertTrue(self.m['own'](self.req))
+                self.assertEqual(prior,{p:p.read_bytes() for p in prior})
+                self.assertIn('YZ1|stopped|',self.runstep('check'))
+                self.assertIn('YZ1|removed|',self.runstep('remove'))
+                self.assertEqual(list(self.d.iterdir()),[])
+
+    def test_removal_staging_full(self):
+        self.runstep('install')
+        self.calls.clear()
+        with patch('shutil.copyfile',side_effect=OSError(28,'full')):
+            with self.assertRaises(OSError):self.runstep('remove')
+        self.assertTrue(self.m['own'](self.req))
+        self.assertNotIn('systemctl',self.calls)
+        self.assertFalse(list(self.d.glob('.yz-remove-*')))
+
+    def test_removal_foreign_file_during_rollback(self):
+        self.runstep('install')
+        root=self.m['ROOT']
+        original=Path.unlink
+        def collision(p,*a,**kw):
+            if p==root/'config.json':
+                (root/'sing-box').write_bytes(b'foreign')
+                raise PermissionError('busy')
+            return original(p,*a,**kw)
+        with patch.object(Path,'unlink',collision):
+            with self.assertRaisesRegex(self.m['Failure'],'卸载恢复受阻') as err:self.runstep('remove')
+        backup,=self.d.glob('.yz-remove-*')
+        self.assertIn(str(backup),str(err.exception))
+        self.assertEqual((root/'sing-box').read_bytes(),b'foreign')
+        self.assertEqual((backup/'sing-box').read_bytes(),b'FAKE')
+
+    def test_removal_shared_core_retry(self):
+        other=self.second_node()
+        self.runstep('install')
+        before=self.m['inventory'](other)
+        original=Path.unlink
+        def deny(p,*a,**kw):
+            if p==self.m['ROOT']/'peer':raise PermissionError('busy')
+            return original(p,*a,**kw)
+        with patch.object(Path,'unlink',deny):
+            with self.assertRaisesRegex(self.m['Failure'],'可重试卸载'):self.runstep('remove')
+        self.assertEqual(before,self.m['inventory'](other))
+        self.assertTrue(self.m['own'](self.req))
+        self.assertIn('YZ1|removed|',self.runstep('remove'))
+        self.assertEqual(before,self.m['inventory'](other))
+
+    def test_removal_cleanup_warning(self):
+        self.runstep('install')
+        import shutil
+        original=shutil.rmtree
+        def deny(p,*args,**kwargs):
+            if Path(p).name.startswith('.yz-remove-'):raise PermissionError('busy')
+            return original(p,*args,**kwargs)
+        with patch('shutil.rmtree',deny):reply=self.runstep('remove')
+        backup,=self.d.glob('.yz-remove-*')
+        self.assertIn(str(backup),reply)
+        self.assertIn('YZ1|removed|',reply)
+        self.assertFalse(self.m['ROOT'].exists())
+
     def test_post_removal_recheck(self):
         self.runstep('install');self.runstep('remove')
         self.req['pin']='e'*64
