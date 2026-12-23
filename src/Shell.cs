@@ -128,7 +128,7 @@ public partial class Shell:Window {
    var brand=Pad(H(Brand(),Pad(V(T("云栈",23,White,true),T("VPS  ASSISTANT",10,"#93B2E1",true)),12)),23,27,0,33);
    DockPanel.SetDock(brand,Dock.Top);sidebar.Children.Add(brand);
    var lockInfo=Pad(V(Pad(T("本地保险箱",13,"#DEE9FF",true),0,0,0,6),T("Windows 账号加密",11,"#94ADD0")),10,0);
-   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.0.4",10,"#7894BD",true),0,22)),23,10,0,24);
+   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.0.5",10,"#7894BD",true),0,22)),23,10,0,24);
    DockPanel.SetDock(foot,Dock.Bottom);sidebar.Children.Add(foot);
    nav=new StackPanel{Margin=M(14,0,14)};sidebar.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
    main=new Border{Background=B(Gray)};Grid.SetColumn(main,1);frame.Children.Add(main);
@@ -244,7 +244,7 @@ public partial class Shell:Window {
     busy=value;nav.IsEnabled=!value;main.IsEnabled=!value;
  }
  public void Help(){
-    Page("使用指南","使用指南","云栈 2.0.4   /   Windows x64");
+    Page("使用指南","使用指南","云栈 2.0.5   /   Windows x64");
     Add(Card(V(Heading("四协议入门","添加服务器 → 选择协议 → 检查并确认 → 测速与导出"),
       Item("1","自由组合","HY2 与 WireGuard 使用 UDP。VLESS 与 AnyTLS 使用 TCP。VLESS 需要获授权的 TLS 1.3 站点。"),
       Item("2","查看运行情况","在服务器详情选择监控。未开启自动采集时，只在点击刷新后连接主机。"),

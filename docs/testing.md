@@ -12,6 +12,7 @@
 - 可选运行 python -X utf8 tests/check_cores.py --download。脚本核验固定版本 Windows 官方发布包，在临时目录使用 OpenSSL 生成一次性证书，运行 sing-box check 和 Mihomo -t。也可按顺序传入本机 Mihomo 与 sing-box 路径。它不启动代理或接入服务器。
 - 组合订阅使用 build/test/all.yaml。在测试目录放入可信的 GeoSite 和 Country 数据后，使用 Mihomo 的配置检查模式验证。仅用虚拟凭据。
 - 打包脚本核对内嵌资源、版本和源码包。安装、升级与卸载冒烟测试只在 GitHub 托管的临时 Windows 工作机运行。
+- 安装测试检查默认路径与自选目录、非空目录保护、桌面和开始菜单快捷方式的四种组合、升级时保留选项，以及卸载后的档案与无关文件。静默安装可用 `/S /DESKTOP=1 /STARTMENU=0 /D=D:\My Apps\YunZhan`。两个选项用 1 表示创建，0 表示取消。首次安装默认只创建开始菜单快捷方式。自定义路径参数 `/D=` 必须放在末尾，使用不带引号的绝对路径。
 
 ## 实机边界
 
