@@ -12,7 +12,7 @@ try {
         '/nologo','/platform:x64','/optimize+','/codepage:65001',
         '/resource:src\remote.py,remote.py','/resource:src\Art.xaml,Art.xaml',
         '/win32icon:src\YunZhan.ico','/r:System.Web.Extensions.dll',
-        '/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Security.dll','/r:System.Xaml.dll',
+        '/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Security.dll','/r:System.Xaml.dll','/r:System.IO.Compression.dll',
         "/r:$framework\WPF\WindowsBase.dll",
         "/r:$framework\WPF\PresentationCore.dll",
         "/r:$framework\WPF\PresentationFramework.dll"

@@ -11,7 +11,8 @@ using System.Web.Script.Serialization;
 namespace YunZhan {
 public class Preferences {
     public int Theme,Raw=1,Minute=30,Hour=180,Logs=90,Tests=180;
-    public bool Auto;
+    public bool Auto,AutoUpdate;
+    public Preferences Copy(){return (Preferences)MemberwiseClone();}
 }
 public class Sample {
     public long Rx,Tx,Up,At,Down,Sent;

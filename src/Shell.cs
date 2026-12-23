@@ -121,6 +121,7 @@ public partial class Shell:Window {
     <Trigger Property='IsEnabled' Value='False'><Setter TargetName='b' Property='Opacity' Value='0.48'/></Trigger>
    </ControlTemplate.Triggers></ControlTemplate>");
    Init(preview);
+   if(!preview)InitUpdates();
    TitleWindow();
    nodes=preview?new List<Machine>():LoadNodes();
    Content=frame;frame.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(205)});frame.ColumnDefinitions.Add(new ColumnDefinition());
@@ -128,7 +129,7 @@ public partial class Shell:Window {
    var brand=Pad(H(Brand(),Pad(V(T("云栈",23,White,true),T("VPS  ASSISTANT",10,"#93B2E1",true)),12)),23,27,0,33);
    DockPanel.SetDock(brand,Dock.Top);sidebar.Children.Add(brand);
    var lockInfo=Pad(V(Pad(T("本地保险箱",13,"#DEE9FF",true),0,0,0,6),T("Windows 账号加密",11,"#94ADD0")),10,0);
-   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.0.6",10,"#7894BD",true),0,22)),23,10,0,24);
+   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.1.0",10,"#7894BD",true),0,22)),23,10,0,24);
    DockPanel.SetDock(foot,Dock.Bottom);sidebar.Children.Add(foot);
    nav=new StackPanel{Margin=M(14,0,14)};sidebar.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
    main=new Border{Background=B(Gray)};Grid.SetColumn(main,1);frame.Children.Add(main);
@@ -136,7 +137,7 @@ public partial class Shell:Window {
    Home();
  }
  void TitleWindow(){
-   Title="云栈 2.0  ·  VPS 助手";Width=Math.Min(1140,SystemParameters.WorkArea.Width-30);Height=Math.Min(792,SystemParameters.WorkArea.Height-26);MinWidth=925;MinHeight=575;WindowStartupLocation=WindowStartupLocation.CenterScreen;
+   Title="云栈 2.1  ·  VPS 助手";Width=Math.Min(1140,SystemParameters.WorkArea.Width-30);Height=Math.Min(792,SystemParameters.WorkArea.Height-26);MinWidth=925;MinHeight=575;WindowStartupLocation=WindowStartupLocation.CenterScreen;
    FontFamily=new FontFamily("Microsoft YaHei UI,Microsoft YaHei,Segoe UI");UseLayoutRounding=true;TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);Background=B(Gray);
  }
  static UIElement Brand(){
@@ -151,6 +152,7 @@ public partial class Shell:Window {
  }
  bool demoPage;
  void Page(string section,string title,string sub,Machine context=null){
+   updateView=null;
    demoPage=context!=null&&context.Demo;
    ReleaseMonitor();watching=null;paint=null;active=section;nav.Children.Clear();
    nav.Children.Add(Pad(T("管理",11,"#809ABF",true),16,0,0,12));
@@ -277,7 +279,7 @@ public partial class Shell:Window {
     busy=value;nav.IsEnabled=!value;main.IsEnabled=!value;
  }
  public void Help(){
-    Page("使用指南","使用指南","云栈 2.0.6   /   Windows x64");
+    Page("使用指南","使用指南","云栈 2.1.0   /   Windows x64");
     Add(Card(V(Heading("四协议入门","检查并保存 → 选择协议 → 检查并确认 → 测速与导出"),
       Item("1","自由组合","HY2 与 WireGuard 使用 UDP。VLESS 与 AnyTLS 使用 TCP。VLESS 需要获授权的 TLS 1.3 站点。"),
       Item("2","查看运行情况","在服务器详情选择监控。未开启自动采集时，只在点击刷新后连接主机。"),
@@ -304,13 +306,18 @@ static class Program{
  [STAThread] public static void Main(string[] args){
     var channel=Environment.GetEnvironmentVariable("YUNZHAN_SSH_EVENT");
     if(!String.IsNullOrEmpty(channel)){Environment.ExitCode=Shell.SshPrompt(args,channel);return;}
+    bool restart=false;
     using(var mx=new System.Threading.Mutex(false,@"Local\YunZhanDesktopA92")){
      bool owner=false;try{owner=mx.WaitOne(0);}catch(System.Threading.AbandonedMutexException){owner=true;}
      if(!owner){MessageBox.Show("云栈已经在运行。");return;}
-     try{var app=new Application();app.Run(new Shell());}
+     try{var app=new Application();var shell=new Shell();app.Run(shell);restart=shell.ApplyPendingUpdate();}
      catch(OperationCanceledException){}
      catch(Exception ex){MessageBox.Show("启动未完成。\n"+ex.GetBaseException().Message,"云栈");}
      finally{mx.ReleaseMutex();}
+    }
+    if(restart){
+        try{Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location){UseShellExecute=false});}
+        catch{MessageBox.Show("更新已完成，请手动重新打开云栈。","云栈");}
     }
  }
 }
