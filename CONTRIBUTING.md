@@ -13,6 +13,8 @@
 | src/Shell.cs、src/Art.xaml | WPF 页面、确认窗口和导航 |
 | src/Engine.cs | 档案、SSH 传输、配置生成与测速 |
 | src/Updates.cs | 客户端更新检查、包校验和退出时替换 |
+| src/SshKeyFile.cs | 本地私钥文件格式、权限检查与确认修复 |
+| src/SshIdentity.cs | SSH 私钥输入、本机加密和会话文件清理 |
 | src/SshPrompt.cs | SSH 主机指纹确认和密码输入窗口 |
 | src/Workspace.cs、Operations.cs | 首页、监控、部署和批量管理 |
 | src/Protocols.cs、Client.cs、SpeedTest.cs | 协议模型、Mihomo 导出和测速 |

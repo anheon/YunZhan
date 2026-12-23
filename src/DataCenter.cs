@@ -14,7 +14,7 @@ namespace YunZhan {
 public partial class Shell {
 
     public void Vault(){
-        Page("数据中心","数据中心","档案仅存本机。SSH 私钥、远端文件和统计数据库不包含在档案备份中。");
+        Page("数据中心","数据中心","档案仅存本机。档案备份不包含私钥文件、手动输入的私钥或远端文件。");
         var password=new PasswordBox{Height=35,MaxLength=128,VerticalContentAlignment=VerticalAlignment.Center,Padding=M(8)};
         var confirm=new PasswordBox{Height=35,MaxLength=128,VerticalContentAlignment=VerticalAlignment.Center,Padding=M(8)};
         var pick=Choice(0,new[]{"全部服务器"}.Concat(nodes.Select(n=>n.Name)).ToArray());
@@ -47,7 +47,7 @@ public partial class Shell {
             Pad(Actions(Btn("导出加密备份",()=>save(false)),Lite("恢复备份",()=>load(false)),
             Lite("自动快照",()=>{Directory.CreateDirectory(Engine.Snapshots);System.Diagnostics.Process.Start("explorer.exe","\""+Engine.Snapshots+"\"");})),0,12),
             Pad(T("修改前自动保存，保留最近 25 份快照。通过「恢复备份」选择快照。",12,Muted),0,6))));
-        Add(Card(V(Heading("跨电脑迁移","恢复时仅需填写左侧密码。请另行转移 SSH 私钥，迁移后需重新选择密钥。"),
+        Add(Card(V(Heading("跨电脑迁移","恢复时仅需填写左侧密码。请另行转移 SSH 私钥，迁移后需重新选择或输入私钥。"),
             Pad(Row(Labeled("迁移密码 · 至少 12 个字符",password),Labeled("再次输入 · 仅导出时需要",confirm)),0,13),
             Pad(Actions(Lite("导出迁移包",()=>save(true)),Lite("导入迁移包",()=>load(true))),0,10))),12);
         Add(Card(V(Heading("数据记录","监控数据与测速记录导出为 CSV，流量为采样期间观察值。"),
@@ -75,7 +75,7 @@ public partial class Shell {
             var keep=nodes.Where(n=>!chosen.Any(v=>v.Id==n.Id)).ToList();
             var next=Engine.Merge(keep,chosen);
             Engine.Check(next.Count==keep.Count+chosen.Count,"存在重复档案，请重新选择。");
-            if(!Ask("确认本地恢复","恢复 "+chosen.Count+" 条，覆盖 "+(nodes.Count-keep.Count)+" 条。旧凭据可能已在服务端失效。"))return;
+            if(!Ask("确认本地恢复","恢复 "+chosen.Count+" 条，覆盖 "+(nodes.Count-keep.Count)+" 条。被覆盖档案的手动 SSH 私钥需重新输入。旧凭据可能已在服务端失效。"))return;
             Engine.Snapshot(nodes);Engine.Save(Engine.StorePath,next);nodes=next;
             history.Log("","恢复 "+chosen.Count+" 条档案");Servers();
         }),Lite("取消",Vault)),15);

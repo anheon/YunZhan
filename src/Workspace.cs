@@ -72,6 +72,7 @@ public partial class Shell {
     }
     string Warning(Machine m,Sample s){
         if(problems.ContainsKey(m.Id))return problems[m.Id];
+        if(s==null&&m.LoginMode=="password")return "账号密码登录 · 请手动刷新监控";
         if(s==null)return "尚未采集 · 打开监控后可手动刷新";
         if(s.At>History.Now)return "系统时间已回调 · 请刷新监控";
         if(History.Now-s.At>600)return "上次采集已超过 10 分钟 · 请刷新";
@@ -133,7 +134,7 @@ public partial class Shell {
         Add(Actions(list.Any(x=>x.InUse)&&list.Any(x=>!x.InUse)?Lite("批量管理",()=>Batch(m)):null,
              m.Demo?Lite("重置演示",()=>{sim.Dispose();sim=new History(true);example=Machine.Example();Hub(example);}):Lite("编辑档案",()=>Edit(m)),
              !m.Demo&&!list.Any(n=>n.InUse)?Lite("检查已有服务",async ()=>{
-                try{await Inspect(m.DeepCopy());subtitle.Text="未发现已知服务冲突。部署前仍会检查各协议和端口。";}
+                try{await Inspect(m.DeepCopy(),true);subtitle.Text="未发现已知服务冲突。部署前仍会检查各协议和端口。";}
                 catch(OperationCanceledException){subtitle.Text="已取消服务检查。";}
                 catch(Exception ex){Error(ex);}
              }):null,
@@ -158,7 +159,11 @@ public partial class Shell {
         if(target!=null&&target.Demo&&target!=example)return;
         if(target==null||!target.Demo){
             if(!prefs.Auto||nodes.Count==0)return;
-            if(target==null)target=nodes[cursor++%nodes.Count];
+            if(target==null){
+                var available=nodes.Where(x=>x.LoginMode!="password").ToList();
+                if(available.Count==0)return;
+                target=available[cursor++%available.Count];
+            }else if(target.LoginMode=="password")return;
         }
         nextPoll=now+interval;
         polling=true;
