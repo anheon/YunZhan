@@ -353,6 +353,41 @@ public class Test {
     Req(Directory.GetFiles(folder).Length==AppUpdate.Files.Length+1&&Directory.GetDirectories(folder).Length==0);
     Console.WriteLine("Update metadata, package integrity, file allowlist, replacement and rollback OK");
  }
+ static void TestSshSecret(){
+    foreach(bool key in new[]{false,true}){
+        var accept=new Button();
+        var entry=new Shell.SshSecret(key,accept);
+        string label=key?"口令":"密码";
+        Action toggle=()=>entry.Toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Req(!accept.IsEnabled&&entry.Status.Text.Contains("尚未输入")&&entry.Visible.Visibility==Visibility.Collapsed);
+        Req((string)entry.Toggle.Content=="显示"+label&&!entry.Visible.IsUndoEnabled);
+        const string sample="  Example 口令!  ";
+        entry.Hidden.Password=sample;
+        Req(accept.IsEnabled&&entry.Visible.Text==""&&entry.Status.Text.Contains("已输入"));
+        toggle();
+        Req(entry.Visible.Text==sample&&entry.Hidden.Password==""&&entry.Visible.Visibility==Visibility.Visible);
+        Req((string)entry.Toggle.Content=="隐藏"+label&&accept.IsEnabled);
+        entry.Visible.Text=sample+"edited";
+        Req(entry.Value()==sample+"edited");
+        toggle();
+        Req(entry.Value()==sample+"edited"&&entry.Visible.Text==""&&entry.Status.Text.Contains("已隐藏"));
+        entry.Hidden.Clear();Req(!accept.IsEnabled);
+        toggle();Req(entry.Visible.Text==""&&!accept.IsEnabled);
+        entry.Visible.Text="test";entry.Visible.Clear();Req(!accept.IsEnabled);
+        entry.Visible.Text=sample;
+        entry.Mask();entry.Mask();
+        Req(accept.IsEnabled&&entry.Hidden.Password==sample&&entry.Visible.Text=="");
+        entry.Clear();Req(entry.Value()==""&&!accept.IsEnabled);
+        toggle();entry.Visible.Text=sample;
+        entry.Clear();Req(entry.Visible.Text==""&&entry.Hidden.Password==""&&!accept.IsEnabled);
+    }
+    Req(Engine.SshError("Permission denied (password)").Contains("密码"));
+    Req(Engine.SshError("Permission denied (publickey)",true).Contains("私钥口令"));
+    Req(Engine.SshError("Load key example: incorrect passphrase supplied to decrypt private key").Contains("解锁失败"));
+    Req(Engine.SshError("Load key example: invalid format").Contains("格式"));
+    Req(Engine.SshError("WARNING: UNPROTECTED PRIVATE KEY FILE!").Contains("权限"));
+    Console.WriteLine("SSH password and key passphrase: visibility, editing, masking, clearing and errors OK");
+ }
  static void TestInspect(){
     var m=Machine.New();m.Host="1.1.1.1";m.Name="检查";
     var payload=Engine.Payload(m,"inspect");
@@ -741,7 +776,7 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestUpdates();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
+    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestUpdates();TestSshSecret();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;
