@@ -10,6 +10,8 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Web.Script.Serialization;
 using System.Text;
 using System.Diagnostics;
@@ -352,6 +354,133 @@ public class Test {
     AppUpdate.Cleanup(folder);
     Req(Directory.GetFiles(folder).Length==AppUpdate.Files.Length+1&&Directory.GetDirectories(folder).Length==0);
     Console.WriteLine("Update metadata, package integrity, file allowlist, replacement and rollback OK");
+ }
+ static void TestIdentity(){
+    var old=Engine.Home;
+    try{
+        Engine.Home=Directory.CreateDirectory(Path.Combine(root,"identity-"+Guid.NewGuid().ToString("N"))).FullName;
+        var m=Machine.New();m.Name="测试";m.Host="1.1.1.1";m.KeyFile=Path.Combine(Engine.Home,"example.pem");
+        // Format-only samples, not usable credentials.
+        string body=Convert.ToBase64String(Encoding.ASCII.GetBytes("openssh-key-v1\0"+new string('x',80)));
+        string key="-----BEGIN OPENSSH PRIVATE KEY-----\n"+body+"\n-----END OPENSSH PRIVATE KEY-----\n";
+        string pem="-----BEGIN RSA PRIVATE KEY-----\n"+Convert.ToBase64String(Encoding.ASCII.GetBytes("0"+new string('a',60)))+"\n-----END RSA PRIVATE KEY-----\n";
+        Req(Engine.NormalizeKey(pem)==pem);
+        string encrypted="-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123456789ABCDEF0123456789ABCDEF\n\n"
+            +Convert.ToBase64String(new byte[64])+"\n-----END RSA PRIVATE KEY-----\n";
+        Req(Engine.NormalizeKey(encrypted)==encrypted);
+        MustFail(()=>Engine.NormalizeKey(encrypted.Replace("DEK-Info","bad header")));
+        foreach(string bad in new[]{"","ssh-ed25519 example","password",m.KeyFile,key+key,key.Replace("END","FAIL"),
+            key.Replace(body,"!"),key.Replace(body,"YWJj"),new string('A',Engine.MaxKeyLength+1)})MustFail(()=>Engine.ProtectKey(bad));
+        var blank=Machine.New();blank.Name="密钥登录";blank.Host="1.1.1.1";
+        var start=new Shell.IdentityEditor(blank);
+        Req(start.ByKey.IsChecked==true&&start.FromFile.IsChecked==true);
+        MustFail(()=>start.Apply(blank));
+        var legacy=new Shell.IdentityEditor(blank,true);
+        Req(legacy.Legacy.IsChecked==true);
+        legacy.Apply(blank);Req(blank.LoginMode=="");
+        var ui=new Shell.IdentityEditor(m);
+        Req(ui.FromFile.IsChecked==true&&ui.FilePath.Text==m.KeyFile);
+        string dropped=Path.Combine(Engine.Home,"临时 示例.pem");
+        File.WriteAllText(dropped,"test");File.WriteAllText(dropped+".pub","public");
+        ui.SelectFile(new[]{dropped});
+        MustFail(()=>ui.Apply(m));
+        MustFail(()=>ui.SelectFile(new[]{dropped,dropped}));
+        MustFail(()=>ui.SelectFile(new[]{dropped+".pub"}));
+        Req(ui.FilePath.Text==dropped);
+        File.WriteAllText(dropped,key);
+        var wide=File.GetAccessControl(dropped);
+        wide.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+            FileSystemRights.Read,AccessControlType.Allow));
+        File.SetAccessControl(dropped,wide);
+        Req(!Engine.CheckKeyFile(dropped));
+        var resaveMachine=blank.Copy();resaveMachine.KeyFile=dropped;
+        var resave=new Shell.IdentityEditor(resaveMachine,true,f=>true);
+        Req(!resave.FileUpdated&&resave.ByKey.IsChecked==true);
+        bool accepted=false;int prompts=0;
+        var fileEditor=new Shell.IdentityEditor(blank,false,f=>{Req(f==dropped);prompts++;return accepted;});
+        fileEditor.SelectFile(new[]{dropped});
+        Req(prompts==0&&fileEditor.FileStatus.Text.Contains("权限过宽"));
+        MustFail(()=>fileEditor.Apply(blank));
+        Req(prompts==1&&!Engine.CheckKeyFile(dropped)&&blank.KeyFile=="");
+        accepted=true;fileEditor.Apply(blank);
+        Req(fileEditor.FileUpdated&&prompts==2&&Engine.CheckKeyFile(dropped)&&File.ReadAllText(dropped)==key);
+        var fixedAcl=File.GetAccessControl(dropped);
+        Req(fixedAcl.AreAccessRulesProtected&&fixedAcl.GetAccessRules(true,true,typeof(SecurityIdentifier)).Count==1);
+        Req(blank.Instances().All(x=>x.LoginMode=="key"&&x.KeyFile==dropped));
+        fileEditor.Apply(blank);Req(prompts==2);
+        var again=File.GetAccessControl(dropped);
+        again.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),
+            FileSystemRights.Read,AccessControlType.Allow));
+        File.SetAccessControl(dropped,again);
+        resave.CheckFile(true);Req(resave.FileUpdated&&Engine.CheckKeyFile(dropped));
+        Console.WriteLine("SSH file: validation, broad ACL, cancel, repair, recheck and protocol reuse OK");
+        ui.Manual.IsChecked=true;
+        MustFail(()=>ui.Apply(m));
+        ui.Paste(key.Replace("\n","\r\n"));
+        Req(ui.Plain.Text==""&&ui.Masked.Password.Contains("END OPENSSH"));
+        ui.Toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Req(Engine.NormalizeKey(ui.Plain.Text)==key&&ui.Masked.Password=="");
+        ui.Plain.Text=pem;ui.Mask();Req(ui.Plain.Text==""&&Engine.NormalizeKey(ui.Masked.Password)==pem);
+        ui.Paste(key);ui.Apply(m);
+        Req(m.KeyFile==""&&m.InlineKey!=""&&!m.InlineKey.Contains(body));
+        string sealedKey=m.InlineKey;
+        var existing=new Shell.IdentityEditor(m);
+        Req(existing.Manual.IsChecked==true&&existing.Masked.Password==""&&existing.Plain.Text=="");
+        existing.Apply(m);Req(m.InlineKey==sealedKey);
+        foreach(var n in m.Instances()){
+            Req(n.InlineKey==sealedKey);
+            var request=Engine.Payload(n,"check");
+            Req(!request.Contains(sealedKey)&&!request.Contains(body));
+        }
+        var rows=new List<Machine>{m};
+        Engine.Save(Engine.StorePath,rows);
+        var loaded=Engine.Read(Engine.StorePath).Single();
+        Req(loaded.Instances().All(n=>n.InlineKey==sealedKey));
+        var moved=m.DeepCopy();moved.Host="8.8.8.8";
+        Req(Engine.Upsert(rows,m,moved).Single().Instances().All(n=>n.InlineKey==sealedKey));
+        string path;
+        using(var temp=new Engine.SessionKey(loaded.InlineKey)){
+            path=temp.FileName;
+            Req(File.ReadAllText(path)==key);
+            var security=File.GetAccessControl(path);
+            Req(security.AreAccessRulesProtected);
+            var rules=security.GetAccessRules(true,true,typeof(System.Security.Principal.SecurityIdentifier));
+            Req(rules.Count==1&&rules[0].IdentityReference.Equals(System.Security.Principal.WindowsIdentity.GetCurrent().User));
+        }
+        Req(!File.Exists(path));
+        string backup=Path.Combine(Engine.Home,"test.yzbak");
+        Engine.ExportBackup(backup,rows);
+        Req(Engine.Read(backup).Single().Instances().All(n=>n.InlineKey==""));
+        Engine.Snapshot(rows);
+        Req(Engine.Read(Directory.GetFiles(Engine.Snapshots).Single()).Single().InlineKey=="");
+        string portable=Path.Combine(Engine.Home,"test.yzport");
+        Engine.Portable(portable,rows,"local test only");
+        var transfer=typeof(Engine).GetMethod("Transfer",BindingFlags.NonPublic|BindingFlags.Static);
+        string exported=Encoding.UTF8.GetString((byte[])transfer.Invoke(null,new object[]{File.ReadAllBytes(portable),"local test only",false}));
+        Req(!exported.Contains(sealedKey)&&!exported.Contains(body)&&m.InlineKey==sealedKey);
+        var restored=Engine.Read(backup).Single();
+        Req(restored.LoginMode=="key"&&!restored.HasIdentity);
+        Req(Engine.ImportPortable(portable,"local test only").Single().LoginMode=="key");
+        existing.FromFile.IsChecked=true;existing.FilePath.Text=dropped;existing.Apply(m);
+        Req(m.KeyFile==dropped&&m.InlineKey=="");
+        existing.FilePath.Clear();MustFail(()=>existing.Apply(m));
+        existing.ByPassword.IsChecked=true;existing.Apply(m);
+        Req(m.Instances().All(x=>x.LoginMode=="password"&&!x.HasIdentity));
+        var pwd=new Shell.IdentityEditor(m,true);Req(pwd.ByPassword.IsChecked==true);
+        Engine.Save(Engine.StorePath,rows);
+        Req(Engine.Read(Engine.StorePath).Single().Instances().All(x=>x.LoginMode=="password"&&!x.HasIdentity));
+        if(File.Exists(Path.Combine(Environment.SystemDirectory,@"OpenSSH\ssh.exe"))){
+            var args=Engine.Connection(m,false,0,"test").Arguments;
+            Req(args.Contains("PubkeyAuthentication=no")&&!args.Contains(" -i "));
+            MustFail(()=>Engine.Connection(m,true,0,"test"));
+            MustFail(()=>Engine.Connection(restored,false,0,"test"));
+            Req(Engine.Connection(blank,false,0,"test").Arguments.Contains("PreferredAuthentications=publickey"));
+        }
+        ui.Clear();Req(ui.Masked.Password==""&&ui.Plain.Text=="");
+        File.WriteAllText(path,"stale test file");Engine.SessionKey.Cleanup();
+        Req(!File.Exists(path)&&File.Exists(Engine.StorePath));
+        Console.WriteLine("SSH identity: paste, mask, edit, file, DPAPI, ACL, cleanup and backup exclusion OK");
+    }finally{Engine.Home=old;}
  }
  static void TestSshSecret(){
     foreach(bool key in new[]{false,true}){
@@ -755,7 +884,7 @@ public class Test {
    window=new Shell(true);ui=(FrameworkElement)window.Content;window.Content=null;
    Snap("home");Snap("small",925,615);
     window.ServersTest();Snap("servers");
-    window.EditTest();Snap("new");window.Help();Snap("guide");
+    window.EditTest();Snap("new");window.ManualKeyTest();Snap("manual-key");Snap("manual-small",925,610);window.PasswordModeTest();Snap("password-mode");window.Help();Snap("guide");
     window.Backup();Snap("backup");window.SpeedPage();Snap("speed");
     window.Settings();Snap("settings");
     var demo=Machine.Example();var all=demo.Instances();
@@ -776,7 +905,7 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestUpdates();TestSshSecret();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
+    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestUpdates();TestIdentity();TestSshSecret();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;
@@ -784,6 +913,8 @@ public class Test {
  }
 }
 public partial class Shell {
+ internal void PasswordModeTest(){identityEditor.ByPassword.IsChecked=true;}
+ internal void ManualKeyTest(){identityEditor.Manual.IsChecked=true;}
  internal void TestFailedWrites(){
     var oldNodes=nodes;var oldPrefs=prefs;
     try{

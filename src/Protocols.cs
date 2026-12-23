@@ -34,7 +34,7 @@ public partial class Machine {
         }
         Owner=Id;
         foreach(var child in Extra){
-            child.Name=Name;child.Host=Host;child.Ssh=Ssh;child.KeyFile=KeyFile;
+            child.Name=Name;child.Host=Host;child.Ssh=Ssh;child.SshAuth=SshAuth;child.KeyFile=KeyFile;child.ParentKey=ProtectedKey;
             child.Lightsail=Lightsail;child.Demo=Demo;child.Owner=Id;
         }
         return new[]{this}.Concat(Extra).ToList();
@@ -56,7 +56,7 @@ public static partial class Engine {
     internal static void ValidateGroup(Machine root){
         Validate(root);
         Check(root.Kind=="hy2"&&root.Extra!=null&&root.Extra.Count<=3,"服务器档案格式不正确。");
-        foreach(var n in root.Extra)Check(n!=null&&n.Extra!=null&&n.Extra.Count==0&&Machine.Kinds.Contains(n.Kind),"未知协议。");
+        foreach(var n in root.Extra)Check(n!=null&&n.Extra!=null&&n.Extra.Count==0&&String.IsNullOrEmpty(n.ProtectedKey)&&Machine.Kinds.Contains(n.Kind),"未知协议。");
         var list=root.Instances(false);
         Check(list.Where(n=>n.InUse&&n.Net=="TCP").All(n=>n.Port!=root.Ssh),"已有节点端口与 SSH 端口冲突。");
         Check(list.Select(n=>n.Kind).Distinct().Count()==list.Count&&list.Select(n=>n.Id).Distinct().Count()==list.Count,"协议或身份重复。");

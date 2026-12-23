@@ -61,7 +61,7 @@ public static partial class Engine {
     public static void Portable(string path,List<Machine> rows,string pass){
         ValidateRows(rows);
         Check(rows.Count>0&&!File.Exists(path)&&Path.GetExtension(path).ToLowerInvariant()==".yzport","请选择新的 .yzport 文件。");
-        var bytes=Transfer(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(rows)),pass,true);
+        var bytes=Transfer(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(BackupRows(rows))),pass,true);
         using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write))file.Write(bytes,0,bytes.Length);
     }
     public static List<Machine> ImportPortable(string path,string pass){
@@ -69,7 +69,8 @@ public static partial class Engine {
         var rows=new JavaScriptSerializer().Deserialize<List<Machine>>(Encoding.UTF8.GetString(Transfer(File.ReadAllBytes(path),pass,false)));
         ValidateRows(rows);
         foreach(var root in rows)foreach(var n in root.Instances(false)){
-            n.KeyFile="";n.Reopen();if(n.HasProfile)n.State="需检查";
+            n.SshAuth=n.LoginMode;
+            n.KeyFile=n.ProtectedKey=n.ParentKey="";n.Reopen();if(n.HasProfile)n.State="需检查";
         }
         return rows;
     }

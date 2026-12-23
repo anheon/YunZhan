@@ -18,8 +18,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("2.1.1.0")]
-[assembly:AssemblyFileVersion("2.1.1.0")]
+[assembly:AssemblyVersion("2.2.1.0")]
+[assembly:AssemblyFileVersion("2.2.1.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
@@ -63,6 +63,8 @@ public static partial class Engine {
    Check(!(x==0||x==10||x==127||x>=224||(x==169&&y==254)||(x==172&&y>=16&&y<=31)||(x==100&&y>=64&&y<=127)||(x==192&&(y==168||(y==0&&(z==0||z==2))))||(x==198&&(y==18||y==19||(y==51&&z==100)))||(x==203&&y==0&&z==113)),"仅接受公网 IPv4，不支持内网或示例地址。");
    Check(m.Ssh>0&&m.Ssh<65536&&m.Port>=1024&&m.Port<65536,"SSH 端口范围 1–65535，节点端口范围 1024–65535。");
    Check(String.IsNullOrEmpty(m.KeyFile)||(Regex.IsMatch(m.KeyFile,@"^[a-zA-Z]:\\")&&!m.KeyFile.Any(char.IsControl)&&!m.KeyFile.Contains("\"")&&!m.KeyFile.EndsWith("\\")&&!m.KeyFile.EndsWith(".pub",StringComparison.OrdinalIgnoreCase)),"请选择本机 SSH 私钥文件，不能选择 .pub 公钥。");
+   Check(m.SshAuth==""||m.SshAuth=="key"||m.SshAuth=="password"&&!m.HasIdentity,"SSH 登录方式与私钥不匹配，请编辑档案。");
+   Check(m.InlineKey.Length<=100000&&(m.InlineKey==""||String.IsNullOrEmpty(m.KeyFile)),"请只选择一种 SSH 私钥来源。");
    Check(String.IsNullOrEmpty(m.Pin)||m.HasProfile,"证书指纹无效。");
  }
  public static void Atomic(string path,byte[] bytes){
@@ -82,7 +84,7 @@ public static partial class Engine {
    Check(String.Equals(Path.GetExtension(path),".yzbak",StringComparison.OrdinalIgnoreCase),"请将备份保存为 .yzbak 文件。");
    Check(!File.Exists(path),"文件已存在，请为备份选择新文件名。");
    string staging=Path.Combine(Path.GetDirectoryName(path),Guid.NewGuid().ToString("N")+".part");
-   try{Save(staging,list);Read(staging);File.Move(staging,path);}
+   try{Save(staging,BackupRows(list));Read(staging);File.Move(staging,path);}
    finally{if(File.Exists(staging))File.Delete(staging);}
  }
  static void ValidateRows(List<Machine> rows){
@@ -110,7 +112,7 @@ public static partial class Engine {
            // Keep the editable server fields only. Each host owns all four identities.
            var fresh=Machine.New();
            fresh.Name=m.Name;fresh.Host=m.Host;fresh.Port=m.Port;fresh.Ssh=m.Ssh;
-           fresh.KeyFile=m.KeyFile;fresh.Lightsail=m.Lightsail;
+           fresh.CopyIdentity(m);fresh.Lightsail=m.Lightsail;
            fresh.Group=m.Group;fresh.Memo=m.Memo;fresh.LimitGB=m.LimitGB;
            fresh.Instances();m=fresh;
         }
@@ -124,7 +126,7 @@ public static partial class Engine {
  public static Machine ForgetMissing(Machine m){
     Check(m.CanReset,"请先重新检查并确认原服务已经移除。");
     var fresh=Machine.New();fresh.Name=m.Name;fresh.Host=m.Host;fresh.Port=m.Port;
-    fresh.Ssh=m.Ssh;fresh.KeyFile=m.KeyFile;fresh.Lightsail=m.Lightsail;return fresh;
+    fresh.Ssh=m.Ssh;fresh.CopyIdentity(m);fresh.Lightsail=m.Lightsail;return fresh;
  }
  public static List<Machine> Read(string path){
    var size=new FileInfo(path).Length;
@@ -239,12 +241,20 @@ rules:
     Check(op!="install"||(m.Eligible&&!m.HasProfile&&!m.Pending),"请先检查服务器。");
     Check(op=="check"||op=="install"||op=="stats"||op=="inspect"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
  }
- internal static ProcessStartInfo Connection(Machine m,bool silent,int size,string channel){
+ internal static ProcessStartInfo Connection(Machine m,bool silent,int size,string channel,string sessionPath=null){
     string ssh=Path.Combine(Environment.SystemDirectory,@"OpenSSH\ssh.exe");
     Check(File.Exists(ssh),"请在 Windows 可选功能中安装 OpenSSH 客户端。");
     Directory.CreateDirectory(Home);
-    var key=String.IsNullOrEmpty(m.KeyFile)?"":" -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -i \""+m.KeyFile+"\"";
-    if(key!="")Check(File.Exists(m.KeyFile),"未找到密钥，请更新档案中的私钥路径。");
+    string identity=sessionPath??m.KeyFile;
+    Check(m.InlineKey==""||sessionPath!=null,"未能载入手动输入的 SSH 私钥。");
+    string key="";
+    if(m.LoginMode=="key"){
+        Check(!String.IsNullOrEmpty(identity)&&File.Exists(identity),"SSH 私钥缺失，请编辑档案并重新选择文件或输入私钥。");
+        key=" -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -i \""+identity+"\"";
+    }else if(m.LoginMode=="password"){
+        Check(!silent,"账号密码登录需手动刷新监控。");
+        key=" -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive";
+    }
     string target=Destination(m);
     if(size>0)target=target.Replace("-u -", "-u -c 'import sys;exec(sys.stdin.buffer.read("+size+"))'");
     string args="-F none -T -o StrictHostKeyChecking="+(silent?"yes":"ask")+" -o UserKnownHostsFile=hosts -o HashKnownHosts=yes -o GlobalKnownHostsFile=none -o UpdateHostKeys=no -o NumberOfPasswordPrompts=1 -o FingerprintHash=sha256 -o ConnectTimeout=14 -o ServerAliveInterval=20 -o ServerAliveCountMax=3"+key+" -p "+m.Ssh+" "+target;
@@ -274,11 +284,11 @@ rules:
     if(s.Contains("ssh_askpass:"))return "无法打开 SSH 登录窗口。请检查云栈安装目录和 Windows OpenSSH 客户端。";
     if(s.Contains("host key verification failed"))return "SSH 主机指纹未通过验证，请先核实主机身份。";
     if(s.Contains("incorrect passphrase")||s.Contains("bad passphrase"))return "私钥解锁失败，请核对所选私钥和私钥口令。";
-    if(s.Contains("unprotected private key file")||s.Contains("bad permissions"))return "私钥文件权限过宽，OpenSSH 已拒绝使用。请检查文件访问权限。";
+    if(s.Contains("unprotected private key file")||s.Contains("bad permissions"))return "私钥文件权限过宽，OpenSSH 已拒绝使用。请在「编辑档案」中检查并修复权限。";
     if(s.Contains("load key")&&s.Contains("invalid format"))return "私钥格式无效，请选择 OpenSSH 支持的私钥文件。";
     if(s.Contains("permission denied")){
-        if(privateKey)return "SSH 登录失败，请核对登录账号、所选私钥、私钥口令和服务器上的授权公钥。";
-        if(s.Contains("(publickey)"))return "SSH 登录失败，服务器要求公钥认证，请在档案中选择对应的私钥。";
+        if(privateKey)return "SSH 登录失败，请在「编辑档案」中核对登录账号和私钥，并检查私钥口令与服务器授权公钥。";
+        if(s.Contains("(publickey)"))return "SSH 登录失败，服务器要求公钥认证，请在「编辑档案」中选择 SSH 密钥登录并提供对应私钥。";
         return "SSH 登录失败，请核对账号和密码，并确认服务器允许密码登录。";
     }
     if(s.Contains("connection refused"))return "SSH 连接被拒绝，请核对 SSH 端口和服务状态。";
@@ -386,22 +396,29 @@ rules:
         try{if(!p.HasExited)p.Kill();}catch{}
     }
     int sequence;
-    string host,key;
+    string host,key,inline,login;
+    SessionKey sessionKey;
+    void ReleaseKey(){
+        if(sessionKey==null)return;
+        try{sessionKey.Dispose();sessionKey=null;}
+        catch(IOException){}catch(UnauthorizedAccessException){}
+    }
     int port;
     bool admin;
     public Batch(bool silent=false){this.silent=silent;}
     internal Batch(Func<ProcessStartInfo> fixture):this(true){this.fixture=fixture;}
     byte[] Open(Machine m){
-        host=m.Host;port=m.Ssh;key=m.KeyFile;admin=m.Lightsail;
+        host=m.Host;port=m.Ssh;key=m.KeyFile;inline=m.InlineKey;login=m.LoginMode;admin=m.Lightsail;
         byte[] script=Encoding.UTF8.GetBytes(Script().Replace("__REQUEST_JSON__","{}")+"\n");
         var channel=@"Local\YunZhanAsk-"+Guid.NewGuid().ToString("N");
         if(!silent)dismissed=new EventWaitHandle(false,EventResetMode.ManualReset,channel);
-        var info=fixture==null?Connection(m,silent,script.Length,channel):fixture();
+        if(fixture==null&&inline!="")sessionKey=new SessionKey(inline);
+        var info=fixture==null?Connection(m,silent,script.Length,channel,sessionKey==null?null:sessionKey.FileName):fixture();
         info.UseShellExecute=false;info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.StandardOutputEncoding=Encoding.UTF8;
         proc=new Process{StartInfo=info};
         Check(proc.Start(),"OpenSSH 未能启动。");
         if(info.RedirectStandardError){
-            proc.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(diagnosis==null)diagnosis=SshError(e.Data,!String.IsNullOrEmpty(key));};
+            proc.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(diagnosis==null)diagnosis=SshError(e.Data,inline!=""||!String.IsNullOrEmpty(key));};
             proc.BeginErrorReadLine();
         }
         return script;
@@ -409,6 +426,7 @@ rules:
     IEnumerable<string> Frame(){
         string line;
         while((line=proc.StandardOutput.ReadLine())!=null){
+            if(sessionKey!=null&&line.StartsWith("YZ1|",StringComparison.Ordinal))ReleaseKey();
             if(line.StartsWith("YZ1|end|",StringComparison.Ordinal)){
                 Check(line=="YZ1|end|"+sequence,"回执顺序异常，请重新检查。");
                 complete=true;
@@ -428,7 +446,7 @@ rules:
         try{
             cancel.ThrowIfCancellationRequested();
             var script=proc==null?Open(m):null;
-            Check(host==m.Host&&port==m.Ssh&&key==m.KeyFile&&admin==m.Lightsail,"连接档案已变化，请重新检查。");
+            Check(host==m.Host&&port==m.Ssh&&login==m.LoginMode&&key==m.KeyFile&&inline==m.InlineKey&&admin==m.Lightsail,"连接档案已变化，请重新检查。");
             if(proc.HasExited)throw new IOException();
             Check(++sequence<=16,"连接已结束，请重新检查。");
             var current=proc;
@@ -458,6 +476,7 @@ rules:
             try{if(!proc.WaitForExit(1500))proc.Kill();}catch{}
             proc.Dispose();
         }
+        ReleaseKey();
         if(dismissed!=null){dismissed.Set();dismissed.Dispose();}
     }
  }
@@ -476,7 +495,7 @@ rules:
    throw new TimeoutException("临时内核未在 10 秒内就绪，请检查内核文件。");
  }
  internal static bool SourceChanged(Machine m,Action<string> report){
-   if(!m.HasProfile||m.DynamicIp||m.Legacy||!File.Exists(m.KeyFile)||!File.Exists(Path.Combine(Home,"hosts")))return false;
+   if(!m.HasProfile||m.DynamicIp||m.Legacy||(m.InlineKey==""&&!File.Exists(m.KeyFile))||!File.Exists(Path.Combine(Home,"hosts")))return false;
    report("请求未完成，正在只读核对固定 IP 白名单…");
    bool changed=false;
    try{
