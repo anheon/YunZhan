@@ -2,7 +2,7 @@
 
 **在一个 Windows 窗口里管理自己的 Debian VPS，比较从本机到节点的网络表现，并导出 Mihomo 配置。**
 
-v2.1.0 · Windows x64 · 中文界面 · [使用指南](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
+v2.1.1 · Windows x64 · 中文界面 · [使用指南](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
 
 ![云栈 2.0 离线演示，显示四种协议的独立管理入口](docs/preview.png)
 

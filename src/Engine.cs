@@ -18,8 +18,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("2.1.0.0")]
-[assembly:AssemblyFileVersion("2.1.0.0")]
+[assembly:AssemblyVersion("2.1.1.0")]
+[assembly:AssemblyFileVersion("2.1.1.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
@@ -268,12 +268,19 @@ rules:
     return info;
  }
  // Do not echo arbitrary SSH banners, local paths or server output into the history.
- internal static string SshError(string line){
+ internal static string SshError(string line,bool privateKey=false){
     var s=(line??"").ToLowerInvariant();
     if(s.Contains("remote host identification has changed"))return "SSH 主机指纹已变化，已阻止连接。请先向服务商核实。";
     if(s.Contains("ssh_askpass:"))return "无法打开 SSH 登录窗口。请检查云栈安装目录和 Windows OpenSSH 客户端。";
     if(s.Contains("host key verification failed"))return "SSH 主机指纹未通过验证，请先核实主机身份。";
-    if(s.Contains("permission denied"))return "SSH 登录失败，请核对账号、密码或私钥及其权限。";
+    if(s.Contains("incorrect passphrase")||s.Contains("bad passphrase"))return "私钥解锁失败，请核对所选私钥和私钥口令。";
+    if(s.Contains("unprotected private key file")||s.Contains("bad permissions"))return "私钥文件权限过宽，OpenSSH 已拒绝使用。请检查文件访问权限。";
+    if(s.Contains("load key")&&s.Contains("invalid format"))return "私钥格式无效，请选择 OpenSSH 支持的私钥文件。";
+    if(s.Contains("permission denied")){
+        if(privateKey)return "SSH 登录失败，请核对登录账号、所选私钥、私钥口令和服务器上的授权公钥。";
+        if(s.Contains("(publickey)"))return "SSH 登录失败，服务器要求公钥认证，请在档案中选择对应的私钥。";
+        return "SSH 登录失败，请核对账号和密码，并确认服务器允许密码登录。";
+    }
     if(s.Contains("connection refused"))return "SSH 连接被拒绝，请核对 SSH 端口和服务状态。";
     if(s.Contains("timed out"))return "SSH 连接超时，请检查网络、地址、端口和安全组。";
     if(s.Contains("sudo:"))return "请核对 admin 账号和免密 sudo 权限。";
@@ -394,7 +401,7 @@ rules:
         proc=new Process{StartInfo=info};
         Check(proc.Start(),"OpenSSH 未能启动。");
         if(info.RedirectStandardError){
-            proc.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(diagnosis==null)diagnosis=SshError(e.Data);};
+            proc.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(diagnosis==null)diagnosis=SshError(e.Data,!String.IsNullOrEmpty(key));};
             proc.BeginErrorReadLine();
         }
         return script;
