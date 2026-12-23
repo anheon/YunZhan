@@ -12,6 +12,7 @@
 | --- | --- |
 | src/Shell.cs、src/Art.xaml | WPF 页面、确认窗口和导航 |
 | src/Engine.cs | 档案、SSH 传输、配置生成与测速 |
+| src/SshPrompt.cs | SSH 主机指纹确认和密码输入窗口 |
 | src/Workspace.cs、Operations.cs | 首页、监控、部署和批量管理 |
 | src/Protocols.cs、Client.cs、SpeedTest.cs | 协议模型、Mihomo 导出和测速 |
 | src/DataCenter.cs、Backup.cs、History.cs | 档案迁移、备份、历史和保留周期 |
@@ -32,7 +33,11 @@
 
 ## 自动发布 Windows 版本
 
-准备发版时，在同一个 PR 中提高 `installer/YunZhan.nsi` 的 `VERSION`（三段数字），同步程序、打包脚本、安装测试及文档中的版本号，并在 `CHANGELOG.md` 添加对应的 `## vX.Y.Z` 小节。普通改动保留原版本号即可。可用 `python -X utf8 tests/test_release.py` 离线验证发布规则，打包后运行 `python -X utf8 scripts/release.py check` 核对发行文件。
+每次修复都要递增版本号，并在 PR 中写明旧版本和新版本。兼容性修复递增补丁号（`vX.Y.Z → vX.Y.(Z+1)`），新增兼容功能递增次版本号并将补丁号归零，不兼容改动递增主版本号并将其余两段归零。合并前重新核对主分支，确保新版本高于当前版本，避免复用已发布的版本号。
+
+在同一个修复 PR 中更新 `installer/YunZhan.nsi` 的 `VERSION`（三段数字），同步程序、打包脚本、安装测试及文档中的版本号，并在 `CHANGELOG.md` 顶部添加对应的 `## vX.Y.Z` 小节。仅调整文档或测试、未修复程序问题时可保留版本号。
+
+可用 `python -X utf8 tests/test_release.py` 离线验证发布规则，打包后运行 `python -X utf8 scripts/release.py check` 核对发行文件。
 
 合并 PR 或直接推送到本仓库的 `main` 后，工作流会比较整次推送前后的版本。只有版本升高、Windows 构建和测试全部通过，才会进入有写权限的发布任务。PR、其他分支和手动运行工作流均不会发布。
 

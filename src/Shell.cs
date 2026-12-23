@@ -128,7 +128,7 @@ public partial class Shell:Window {
    var brand=Pad(H(Brand(),Pad(V(T("云栈",23,White,true),T("VPS  ASSISTANT",10,"#93B2E1",true)),12)),23,27,0,33);
    DockPanel.SetDock(brand,Dock.Top);sidebar.Children.Add(brand);
    var lockInfo=Pad(V(Pad(T("本地保险箱",13,"#DEE9FF",true),0,0,0,6),T("Windows 账号加密",11,"#94ADD0")),10,0);
-   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.0.5",10,"#7894BD",true),0,22)),23,10,0,24);
+   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.0.6",10,"#7894BD",true),0,22)),23,10,0,24);
    DockPanel.SetDock(foot,Dock.Bottom);sidebar.Children.Add(foot);
    nav=new StackPanel{Margin=M(14,0,14)};sidebar.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
    main=new Border{Background=B(Gray)};Grid.SetColumn(main,1);frame.Children.Add(main);
@@ -210,7 +210,8 @@ public partial class Shell:Window {
  void Persist(){Engine.Save(Engine.StorePath,nodes);}
  void Edit(Machine existing){
     var m=existing==null?Machine.New():existing.DeepCopy();
-    Page("我的服务器",existing==null?"添加服务器":"编辑档案","先保存本地档案。只有点击检查或部署时才会连接服务器。");
+    Page("我的服务器",existing==null?"添加服务器":"编辑档案",existing==null?
+        "保存前通过 SSH 只读检查已有服务。检查不会安装、停止或接管服务。":"更换服务器地址时将重新检查已有服务。");
     var name=Field(m.Name,42);var address=Field(m.Host,15);var ssh=Field(m.Ssh.ToString(),5);var file=Field(m.KeyFile,1024);file.IsReadOnly=true;
     if(m.Instances(false).Any(x=>x.InUse)){address.IsReadOnly=true;}
     var browse=Lite("选择私钥",()=>{var d=new OpenFileDialog{Title="选择 OpenSSH 私钥（不要选 .pub）",Filter="密钥文件|*.*"};if(d.ShowDialog()==true)file.Text=d.FileName;});
@@ -225,27 +226,59 @@ public partial class Shell:Window {
     var optional=V(Pad(Labeled("SSH 端口",ssh),0,10),Pad(Cols(new[]{1d,1},Pad(Labeled("分组",group),0,0,9),Labeled("每月流量提醒 GB · 0 关闭",limit)),0,12),Pad(Labeled("备注",memo),0,12));
     form.Children.Add(Pad(new Expander{Header="高级设置 · SSH 端口、分组、备注与流量提醒",Foreground=B(Ink),Content=optional},0,16));
     Add(Card(form,White,26));
-    var submit=Btn("保存档案",()=>{
+    var submit=Btn(existing==null?"检查并保存":"保存档案",async ()=>{
+      try{
        int a;Engine.Check(int.TryParse(ssh.Text,out a),"SSH 端口应为数字。");
        m.Ssh=a;m.Name=name.Text.Trim();m.Host=address.Text.Trim();m.KeyFile=file.Text;m.Eligible=false;m.Lightsail=aws.IsChecked==true;
        Engine.Check(int.TryParse(limit.Text,out m.LimitGB)&&m.LimitGB>=0,"流量提醒应为非负整数。");
        m.Group=group.Text.Trim();m.Memo=memo.Text.Trim();
        var next=Engine.Upsert(nodes,existing,m);
+       bool added=existing==null||existing.Host!=m.Host;
+       if(added)await Inspect(next[0]);
        Engine.Snapshot(nodes);Engine.Save(Engine.StorePath,next);nodes=next;
        history.Log(next[0].Id,existing==null?"添加服务器":"编辑服务器");
-       if(existing==null)Deploy(next[0]);else Hub(next[0]);
+       if(added)banner="只读检查未发现已知服务冲突，档案已保存。部署前会再次检查。";
+       Hub(next[0]);
+      }catch(OperationCanceledException){subtitle.Text="已取消，未保存改动。";}
+       catch(Exception ex){Error(ex);}
     },Blue,White,43,"check");
     Add(H(submit,Pad(Lite("取消",()=>{if(existing!=null)Hub(existing);else Home();}),12)),20);
     Add(Tip("部署需要 root 权限、Python 3、OpenSSL、curl 和 nftables。默认仅允许当前 SSH 来源。云防火墙需另行配置。"),16);
  }
  public void SpeedPage(){Bench(null);}
  public void Backup(){Vault();}
+ System.Threading.CancellationTokenSource reading;
+ FrameworkElement progress;
+ System.Threading.CancellationToken ReadProgress(string message){
+    reading=new System.Threading.CancellationTokenSource();
+    var stop=Lite("取消检查",()=>reading.Cancel());
+    progress=Card(H(T(message,13,Ink,true),Pad(stop,15)),White,12);
+    progress.HorizontalAlignment=HorizontalAlignment.Center;
+    progress.VerticalAlignment=VerticalAlignment.Top;
+    progress.Margin=M(0,14);Grid.SetColumn(progress,1);frame.Children.Add(progress);
+    return reading.Token;
+ }
+ void EndRead(){
+    if(reading==null)return;
+    frame.Children.Remove(progress);progress=null;reading.Dispose();reading=null;
+ }
+ async Task Inspect(Machine candidate){
+    Busy(true);
+    try{
+        var cancel=ReadProgress("正在连接 SSH，检查已有服务…");
+        await Task.Run(()=>{
+           using(var session=new Engine.Batch())
+             session.Run(candidate,"inspect",x=>{},null,cancel:cancel);
+        });
+        cancel.ThrowIfCancellationRequested();
+    }finally{EndRead();Busy(false);}
+ }
  void Busy(bool value){
     busy=value;nav.IsEnabled=!value;main.IsEnabled=!value;
  }
  public void Help(){
-    Page("使用指南","使用指南","云栈 2.0.5   /   Windows x64");
-    Add(Card(V(Heading("四协议入门","添加服务器 → 选择协议 → 检查并确认 → 测速与导出"),
+    Page("使用指南","使用指南","云栈 2.0.6   /   Windows x64");
+    Add(Card(V(Heading("四协议入门","检查并保存 → 选择协议 → 检查并确认 → 测速与导出"),
       Item("1","自由组合","HY2 与 WireGuard 使用 UDP。VLESS 与 AnyTLS 使用 TCP。VLESS 需要获授权的 TLS 1.3 站点。"),
       Item("2","查看运行情况","在服务器详情选择监控。未开启自动采集时，只在点击刷新后连接主机。"),
       Item("3","迁移与备份","在数据中心中保存本机备份或密码迁移包。SSH 私钥需另行保管。"))));
@@ -258,7 +291,7 @@ public partial class Shell:Window {
         }),12)),0,14))));
     Add(Card(V(Heading("首次使用","先在首页总览试用离线演示。真实部署仅面向自己有权管理的干净主机。"),
       Item("1","准备主机","推荐全新 Debian 12 / 13，需有公网 IPv4、systemd、Python 3.11+、curl、tar、ip、nft、ss 与 OpenSSL。Lightsail Debian 请勾选 admin 登录并选择区域私钥，其他主机使用 root。"),
-      Item("2","保存档案并检查","输入地址和端口，可选本地私钥。核实首次连接的主机指纹，若指纹变化或出现安全警告，请停止并找服务商核实。"),
+      Item("2","保存档案并检查","输入地址和端口，可选本地私钥。首次连接时核对 SSH 指纹。保存前检查已有服务，发现冲突请使用原档案或恢复备份。"),
       Item("3","确认部署","服务端从官方 GitHub 下载固定版本 sing-box 并校验 SHA-256。检查失败不会替换已有服务。请按访问模式核对云防火墙的入站范围。"),
       Item("4","使用配置","导出 YAML 并在 Clash Verge 订阅页作为本地文件导入。选择这个订阅和规则模式。不要覆盖旧订阅，配置文件含节点密码。"))),16);
     Add(Card(V(Heading("排查与清理","先检查防火墙、安全组和当前公网 IPv4 是否发生变化。"),
@@ -269,6 +302,8 @@ public partial class Shell:Window {
 }
 static class Program{
  [STAThread] public static void Main(string[] args){
+    var channel=Environment.GetEnvironmentVariable("YUNZHAN_SSH_EVENT");
+    if(!String.IsNullOrEmpty(channel)){Environment.ExitCode=Shell.SshPrompt(args,channel);return;}
     using(var mx=new System.Threading.Mutex(false,@"Local\YunZhanDesktopA92")){
      bool owner=false;try{owner=mx.WaitOne(0);}catch(System.Threading.AbandonedMutexException){owner=true;}
      if(!owner){MessageBox.Show("云栈已经在运行。");return;}

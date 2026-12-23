@@ -97,7 +97,7 @@ public partial class Shell {
         var s=Db(m).Last(m.Id);
         var title=V(T(m.Name,17,Ink,true),Pad(T((m.Group==""?"":m.Group+"  /  ")+(m.Demo?"离线演示":m.Host)+"   "+m.OS,12,Muted),0,5));
         var tags=new WrapPanel();
-        foreach(var n in m.Instances())tags.Children.Add(Pad(Chip(n.Label+" · "+(n.Ready?"正常":n.InUse?n.State:"未部署"),n.Ready),0,5,6));
+        foreach(var n in m.Instances())tags.Children.Add(Pad(Chip(n.Label+" · "+(n.Ready?"正常":n.InUse?n.State:m.Demo||n.State=="已卸载"?"未部署":"未核实"),n.Ready),0,5,6));
         var info=V(Split(Cols(new[]{1d,9},Tile("server"),Pad(title,8)),Lite("管理",()=>Hub(m),"arrow")),Pad(tags,0,10));
         if(s!=null)info.Children.Add(Pad(T("CPU  "+s.Cpu+"%      内存  "+s.Mem+"%      磁盘  "+s.Disk+"%      本月  "+SizeOf(Db(m).Total(m.Id,true)),13,Ink),0,12));
         info.Children.Add(Pad(T(Warning(m,s),12,Muted),0,9));
@@ -123,7 +123,7 @@ public partial class Shell {
         if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
         Add(Split(T("协议管理",18,Ink,true),list.Any(x=>x.InUse)?(UIElement)Btn("全部检查",()=>RunGroup(m,list.Where(n=>n.InUse).ToList(),"check"),Gray,Blue,34,"check"):T("选择协议开始部署",13,Muted)),14);
         foreach(var n in list){
-            string hint=n.Ready?"已部署":n.Pending?"待确认":n.InUse?n.State:n.Eligible?"可部署":"未部署";
+            string hint=n.Ready?"已部署":n.Pending?"待确认":n.InUse?n.State:n.Eligible?"可部署":m.Demo||n.State=="已卸载"?"未部署":"未核实";
             string meta=n.Net+"  /  "+n.Port+"    "+(n.InUse?n.AccessLabel:"");
             var row=Cols(new[]{1.25,1,1.15},V(T(n.Label,16,Ink,true),Pad(T(meta,12,Muted),0,6)),Chip(hint,n.Ready),
                 V(T(n.Speed==""?"未测速":n.Speed,14,Ink,true),Pad(T(n.Last==""?"暂无记录":n.Last,11,Muted),0,4)));
@@ -132,6 +132,11 @@ public partial class Shell {
         }
         Add(Actions(list.Any(x=>x.InUse)&&list.Any(x=>!x.InUse)?Lite("批量管理",()=>Batch(m)):null,
              m.Demo?Lite("重置演示",()=>{sim.Dispose();sim=new History(true);example=Machine.Example();Hub(example);}):Lite("编辑档案",()=>Edit(m)),
+             !m.Demo&&!list.Any(n=>n.InUse)?Lite("检查已有服务",async ()=>{
+                try{await Inspect(m.DeepCopy());subtitle.Text="未发现已知服务冲突。部署前仍会检查各协议和端口。";}
+                catch(OperationCanceledException){subtitle.Text="已取消服务检查。";}
+                catch(Exception ex){Error(ex);}
+             }):null,
              !m.Demo&&!list.Any(n=>n.InUse)?Btn("移除档案",()=>Forget(m),White,Muted):null),13);
         Add(T("状态为上次核对结果。网络切换或恢复备份后，请重新检查。",12,Muted),6);
     }
@@ -164,7 +169,7 @@ public partial class Shell {
         }
         finally{polling=false;}
     }
-    async Task Collect(Machine m,bool silent){
+    async Task Collect(Machine m,bool silent,System.Threading.CancellationToken cancel=default(System.Threading.CancellationToken)){
         Sample sample;
         if(m.Demo){
             var old=sim.Last(m.Id);long t=History.Now;
@@ -206,7 +211,10 @@ public partial class Shell {
                 }
             }else{
                 ReleaseMonitor();
-                await Task.Run(()=>Engine.Remote(copy,"stats",lines.Add,()=>{},silent));
+                await Task.Run(()=>{
+                    using(var session=new Engine.Batch(silent))
+                        session.Run(copy,"stats",lines.Add,null,cancel:cancel);
+                });
             }
             if(demoPage||!nodes.Contains(m)||!IsLoaded||m.Host!=copy.Host||m.Ssh!=copy.Ssh)return;
             sample=Sample.Parse(lines);
@@ -252,10 +260,12 @@ public partial class Shell {
         };
         paint=redraw;period.SelectionChanged+=delegate{redraw();};metric.SelectionChanged+=delegate{redraw();};
         Add(Actions(Btn("立即刷新",async ()=>{
-            if(polling)return;
+            if(polling){subtitle.Text="自动采集正在进行，请等待本次采集结束后再刷新。";return;}
             Busy(true);
-            try{await Collect(m,false);}catch(Exception ex){problems[m.Id]="采集失败 · "+ex.Message;}
-            finally{Busy(false);}redraw();
+            try{await Collect(m,false,m.Demo?default(System.Threading.CancellationToken):ReadProgress("正在连接 SSH，刷新监控…"));}
+            catch(OperationCanceledException){problems[m.Id]="已取消刷新";}
+            catch(Exception ex){problems[m.Id]="采集失败 · "+ex.Message;}
+            finally{EndRead();Busy(false);}subtitle.Text=m.Demo?"离线演示 · 模拟采集":"统计所有非回环网卡的收发总量，实际账单以服务商为准。";redraw();
         }),Lite("返回管理",()=>Hub(m)),period,metric));
         if(m.Demo)Collect(m,false).GetAwaiter().GetResult();
         redraw();Add(box);

@@ -9,7 +9,6 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -19,8 +18,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("2.0.5.0")]
-[assembly:AssemblyFileVersion("2.0.5.0")]
+[assembly:AssemblyVersion("2.0.6.0")]
+[assembly:AssemblyFileVersion("2.0.6.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
@@ -179,14 +178,12 @@ rules:
   - MATCH,海外");
    return b.ToString();
  }
- [DllImport("kernel32.dll")]static extern bool AllocConsole();
- [DllImport("kernel32.dll")]static extern bool FreeConsole();
- [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern bool SetConsoleTitle(string s);
  public static string Payload(Machine m,string op){
    return Script().Replace("__REQUEST_JSON__",Request(m,op));
  }
  static string Request(Machine m,string op){
-   Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats"}.Contains(op),"未知操作。");
+   Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats","inspect"}.Contains(op),"未知操作。");
+   if(op=="inspect")return new JavaScriptSerializer().Serialize(new {act=op,kind=m.Kind});
    string proof;
    using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
    var data=new {kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=RequestedAccess(m,op)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0,
@@ -240,9 +237,9 @@ rules:
     Validate(m);
     Check(op!="upgrade"||m.Ready,"请先检查并启动节点。");
     Check(op!="install"||(m.Eligible&&!m.HasProfile&&!m.Pending),"请先检查服务器。");
-    Check(op=="check"||op=="install"||op=="stats"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
+    Check(op=="check"||op=="install"||op=="stats"||op=="inspect"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
  }
- static ProcessStartInfo Connection(Machine m,bool silent,int size){
+ internal static ProcessStartInfo Connection(Machine m,bool silent,int size,string channel){
     string ssh=Path.Combine(Environment.SystemDirectory,@"OpenSSH\ssh.exe");
     Check(File.Exists(ssh),"请在 Windows 可选功能中安装 OpenSSH 客户端。");
     Directory.CreateDirectory(Home);
@@ -250,19 +247,38 @@ rules:
     if(key!="")Check(File.Exists(m.KeyFile),"未找到密钥，请更新档案中的私钥路径。");
     string target=Destination(m);
     if(size>0)target=target.Replace("-u -", "-u -c 'import sys;exec(sys.stdin.buffer.read("+size+"))'");
-    string args="-F none -T -o StrictHostKeyChecking="+(silent?"yes":"ask")+" -o UserKnownHostsFile=hosts -o HashKnownHosts=yes -o GlobalKnownHostsFile=none -o UpdateHostKeys=no -o NumberOfPasswordPrompts=2 -o ConnectTimeout=14 -o ServerAliveInterval=20 -o ServerAliveCountMax=3"+key+" -p "+m.Ssh+" "+target;
+    string args="-F none -T -o StrictHostKeyChecking="+(silent?"yes":"ask")+" -o UserKnownHostsFile=hosts -o HashKnownHosts=yes -o GlobalKnownHostsFile=none -o UpdateHostKeys=no -o NumberOfPasswordPrompts=1 -o FingerprintHash=sha256 -o ConnectTimeout=14 -o ServerAliveInterval=20 -o ServerAliveCountMax=3"+key+" -p "+m.Ssh+" "+target;
     if(silent)args="-o BatchMode=yes "+args;
 
-    return new ProcessStartInfo(ssh,args){WorkingDirectory=Home,CreateNoWindow=silent};
+    var info=new ProcessStartInfo(ssh,args){WorkingDirectory=Home,UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true};
+    var env=info.EnvironmentVariables;
+    env["SSH_ASKPASS_REQUIRE"]=silent?"never":"force";
+    if(!silent){
+        // Windows OpenSSH may misdecode non-ASCII SSH_ASKPASS paths. Use
+        // the exact executable in its own directory, never a PATH search.
+        string exe=Assembly.GetExecutingAssembly().Location;
+        info.WorkingDirectory=Path.GetDirectoryName(exe);
+        string hosts=Path.GetFullPath(Path.Combine(Home,"hosts")).Replace('\\','/').Replace("%","%%");
+        info.Arguments=args.Replace("UserKnownHostsFile=hosts","\"UserKnownHostsFile=\\\""+hosts+"\\\"\"");
+        env["SSH_ASKPASS"]=@".\"+Path.GetFileName(exe);
+        env["DISPLAY"]=":0";
+        env["YUNZHAN_SSH_EVENT"]=channel;
+        env["YUNZHAN_SSH_TARGET"]=(m.Lightsail?"admin@":"root@")+m.Host+":"+m.Ssh;
+    }
+    return info;
  }
- public static void Remote(Machine m,string op,Action<string> report,Action beforeChange,bool silent=false){
-    if(op=="check")m.BeginCheck();
-    Authorize(m,op);
-    var info=Connection(m,silent,0);
-    bool hasConsole=!silent&&AllocConsole();if(hasConsole)SetConsoleTitle("云栈  ·  核对服务器指纹后再登录  ·  "+m.Host);
-    try{
-     Exchange(info,m,op,report,beforeChange);
-    }finally{if(hasConsole)FreeConsole();}
+ // Do not echo arbitrary SSH banners, local paths or server output into the history.
+ internal static string SshError(string line){
+    var s=(line??"").ToLowerInvariant();
+    if(s.Contains("remote host identification has changed"))return "SSH 主机指纹已变化，已阻止连接。请先向服务商核实。";
+    if(s.Contains("ssh_askpass:"))return "无法打开 SSH 登录窗口。请检查云栈安装目录和 Windows OpenSSH 客户端。";
+    if(s.Contains("host key verification failed"))return "SSH 主机指纹未通过验证，请先核实主机身份。";
+    if(s.Contains("permission denied"))return "SSH 登录失败，请核对账号、密码或私钥及其权限。";
+    if(s.Contains("connection refused"))return "SSH 连接被拒绝，请核对 SSH 端口和服务状态。";
+    if(s.Contains("timed out"))return "SSH 连接超时，请检查网络、地址、端口和安全组。";
+    if(s.Contains("sudo:"))return "请核对 admin 账号和免密 sudo 权限。";
+    if(s.Contains("python3")&&s.Contains("not found"))return "服务器未找到 Python 3。";
+    return null;
  }
  internal static void Exchange(ProcessStartInfo info,Machine m,string op,Action<string> report,Action beforeChange){
      if(op=="check")m.BeginCheck();
@@ -273,7 +289,7 @@ rules:
          try{
            byte[] bytes;
            try{
-             if(op!="check"&&op!="stats")beforeChange();
+             if(op!="check"&&op!="stats"&&op!="inspect")beforeChange();
              bytes=Encoding.UTF8.GetBytes(Payload(m,op)+"\n");
            }catch{
              try{proc.StandardInput.Close();if(!proc.HasExited)proc.Kill();}catch{}
@@ -298,7 +314,7 @@ rules:
       string kind=pieces[1],v=pieces[2].Replace(m.Password,"***");
       if(kind=="public"){Check(pub==null&&Machine.KeyOK(m.Kind,v),"节点公钥异常");pub=v;continue;}
       if(op=="stats"&&kind=="unit"){report("unit:"+v);continue;}
-      if(kind=="sample"||kind=="stopped"||kind=="eligible"||kind=="ready"||kind=="removed"||kind=="absent"||kind=="attention"||kind=="notinstalled"){
+      if(kind=="inventory"||kind=="sample"||kind=="stopped"||kind=="eligible"||kind=="ready"||kind=="removed"||kind=="absent"||kind=="attention"||kind=="notinstalled"){
          if(result!=null)error="收到多条完成信息，请重新检查。";
          result=kind;value=v;continue;
       }
@@ -316,6 +332,11 @@ rules:
     }
     int code=status();
     Check(error==null&&code==0,error??("登录或远程步骤未完成。请核对 SSH 指纹、端口、Python 3 和"+(m.Lightsail?" admin 免密 sudo 权限。":" root 权限。")));
+    if(op=="inspect"){
+        Check(result=="inventory"&&value=="clear"&&pub==null&&!access.HasValue&&!legacy,"未收到完整的服务检查结果，已停止。");
+        m.OS=os;m.Capacity=capacity;
+        return;
+    }
     bool reportsMode=result=="ready"||result=="attention"||result=="stopped";
     if(reportsMode)Check(access.HasValue,"缺少访问模式回执，请重新检查。");
     bool keyed=m.Kind=="wg"||m.Kind=="vless";
@@ -348,7 +369,15 @@ rules:
     readonly bool silent;
     readonly Func<ProcessStartInfo> fixture;
     Process proc;
-    bool console,closed;
+    bool closed;
+    EventWaitHandle dismissed;
+    volatile string diagnosis;
+    void Stop(Process p){
+        // Askpass can inherit a pipe handle. Dismiss it before stopping SSH
+        // so that a blocked writer is released even during authentication.
+        try{if(dismissed!=null)dismissed.Set();}catch(ObjectDisposedException){}
+        try{if(!p.HasExited)p.Kill();}catch{}
+    }
     int sequence;
     string host,key;
     int port;
@@ -358,12 +387,16 @@ rules:
     byte[] Open(Machine m){
         host=m.Host;port=m.Ssh;key=m.KeyFile;admin=m.Lightsail;
         byte[] script=Encoding.UTF8.GetBytes(Script().Replace("__REQUEST_JSON__","{}")+"\n");
-        var info=fixture==null?Connection(m,silent,script.Length):fixture();
+        var channel=@"Local\YunZhanAsk-"+Guid.NewGuid().ToString("N");
+        if(!silent)dismissed=new EventWaitHandle(false,EventResetMode.ManualReset,channel);
+        var info=fixture==null?Connection(m,silent,script.Length,channel):fixture();
         info.UseShellExecute=false;info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.StandardOutputEncoding=Encoding.UTF8;
-        console=!silent&&AllocConsole();
-        if(console)SetConsoleTitle("云栈  ·  核对服务器指纹后再登录  ·  "+host);
         proc=new Process{StartInfo=info};
         Check(proc.Start(),"OpenSSH 未能启动。");
+        if(info.RedirectStandardError){
+            proc.ErrorDataReceived+=delegate(object sender,DataReceivedEventArgs e){if(diagnosis==null)diagnosis=SshError(e.Data);};
+            proc.BeginErrorReadLine();
+        }
         return script;
     }
     IEnumerable<string> Frame(){
@@ -379,25 +412,35 @@ rules:
         throw new IOException();
     }
     bool complete;
-    public void Run(Machine m,string op,Action<string> report,Action beforeChange,Func<string,bool> confirmRecovery=null){
+    public void Run(Machine m,string op,Action<string> report,Action beforeChange,Func<string,bool> confirmRecovery=null,CancellationToken cancel=default(CancellationToken)){
         if(op=="check")m.BeginCheck();
         Check(!closed,"本次连接已结束，请重新检查。");
         Authorize(m,op);
         complete=false;
+        int timedOut=0;
         try{
+            cancel.ThrowIfCancellationRequested();
             var script=proc==null?Open(m):null;
             Check(host==m.Host&&port==m.Ssh&&key==m.KeyFile&&admin==m.Lightsail,"连接档案已变化，请重新检查。");
-            Check(!proc.HasExited&&++sequence<=16,"连接已结束，请重新检查。");
+            if(proc.HasExited)throw new IOException();
+            Check(++sequence<=16,"连接已结束，请重新检查。");
             var current=proc;
-            using(var timer=new Timer(delegate{try{if(!current.HasExited)current.Kill();}catch{}},null,op=="stats"||silent&&op=="check"?24000:600000,Timeout.Infinite)){
+            bool readOnly=op=="stats"||op=="check"||op=="inspect";
+            using(cancel.Register(()=>Stop(current)))
+            using(var timer=new Timer(delegate{Interlocked.Exchange(ref timedOut,1);Stop(current);},null,silent?24000:readOnly?120000:600000,Timeout.Infinite)){
                 if(script!=null)proc.StandardInput.BaseStream.Write(script,0,script.Length);
-                if(op!="check"&&op!="stats")beforeChange();
+                if(!readOnly)beforeChange();
                 var bytes=Encoding.UTF8.GetBytes(Request(m,op)+"\n");
                 proc.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
                 proc.StandardInput.BaseStream.Flush();
                 Reply(m,op,report,Frame(),()=>0,confirmRecovery);
             }
-        }catch(IOException){throw new InvalidOperationException("SSH 连接中断，未收到完整回执。请核对登录信息并重新检查。");}
+        }catch(IOException){
+            if(timedOut!=0)throw new InvalidOperationException("SSH 操作超时，连接已关闭。请重新检查。");
+            if(cancel.IsCancellationRequested||dismissed!=null&&dismissed.WaitOne(0))throw new OperationCanceledException("已取消 SSH 连接。");
+            if(proc!=null&&proc.WaitForExit(500))proc.WaitForExit();
+            throw new InvalidOperationException(diagnosis??"SSH 连接中断，未收到完整回执。请检查 SSH 登录、Python 3 和远端权限。");
+        }
         finally{if(!complete)Dispose();}
     }
     public void Dispose(){
@@ -408,7 +451,7 @@ rules:
             try{if(!proc.WaitForExit(1500))proc.Kill();}catch{}
             proc.Dispose();
         }
-        if(console)FreeConsole();
+        if(dismissed!=null){dismissed.Set();dismissed.Dispose();}
     }
  }
  internal static void WaitForPort(Process p,int port,int ms){
