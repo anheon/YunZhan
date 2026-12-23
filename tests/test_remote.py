@@ -250,6 +250,67 @@ class Remote(unittest.TestCase):
         self.req['access']='dynamic'
         with self.assertRaisesRegex(self.m['Failure'],'WireGuard'):self.runstep('install')
         self.assertFalse(self.calls)
+    def test_new_host_inspection_is_readonly_and_does_not_grant_install(self):
+        self.m['TESTLOCK'].open=lambda *a:self.fail('inspection opened write lock')
+        self.m['udp']=lambda *a:self.fail('inspection should not test a default port')
+        with contextlib.redirect_stdout(io.StringIO()) as capture:
+            self.m['main']({'act':'inspect','kind':'hy2'})
+        self.assertEqual(capture.getvalue(),'YZ1|inventory|clear\n')
+        self.assertFalse(self.calls)
+        self.assertFalse(list(self.d.iterdir()))
+
+    def test_new_host_rejects_other_protocol_orphans_and_late_changes(self):
+        self.m['clean_host']=self.original['clean_host']
+        self.assertIn('inventory|clear',self.runstep('inspect'))
+        for path in (self.d/'yunzhan-wg',self.d/'yunzhan-anytls.service',self.d/'yunzhan-hy2'):
+            path.write_text('preserve')
+            for op in ('inspect','check','install'):
+                with self.subTest(op=op,path=path.name), self.assertRaisesRegex(self.m['Failure'],'已有云栈'):
+                    self.runstep(op)
+            self.assertEqual(path.read_text(),'preserve')
+            path.unlink()
+        self.assertFalse(self.calls)
+
+    def test_service_appears_during_download(self):
+        self.m['clean_host']=self.original['clean_host']
+        self.m['filter_mode']=lambda:'filter'
+        late=self.d/'yunzhan-wg.service'
+        def download(*args,**kwargs):
+            if args[0]=='curl':late.write_text('existing')
+            return self.fake(*args,**kwargs)
+        self.m['call']=download
+        self.assertIn('inventory|clear',self.runstep('inspect'))
+        self.assertIn('eligible',self.runstep('check'))
+        with self.assertRaisesRegex(self.m['Failure'],'已有云栈'):self.runstep('install')
+        self.assertEqual(late.read_text(),'existing')
+        self.assertFalse(self.m['ROOT'].exists())
+        self.assertNotIn('systemctl',self.calls)
+
+    def test_new_host_rejects_existing_services(self):
+        for marker,value in [('list-unit-files','hysteria-server.service disabled'),
+                             ('list-units','yunzhan-vless.service loaded inactive dead'),
+                             ('list-units','mihomo.service loaded active running'),
+                             ('wireguard','wg0'),('tables','table ip yz_wg'),
+                             ('ruleset','comment "yz-anytls-123"'),
+                             ('ss','tcp LISTEN 0 16 0.0.0.0:443 *:* users:(("xray",pid=777,fd=3))')]:
+            self.m['out']=lambda *args:value if marker in args else ''
+            with self.subTest(marker=marker),self.assertRaises(self.m['Failure']):
+                self.runstep('inspect')
+        self.assertFalse(self.calls)
+        self.assertFalse(list(self.d.iterdir()))
+
+    def test_inspection_does_not_trust_sibling_exclusions(self):
+        self.m['sibling_tables'].add('yz_wg')
+        self.m['out']=lambda *args:'yunzhan-wg.service disabled' if 'list-unit-files' in args else ''
+        with self.assertRaises(self.m['Failure']):self.runstep('inspect')
+        self.assertFalse(self.calls)
+
+    def test_inspection_cannot_ignore_failed_inventory(self):
+        def unavailable(*args):raise self.m['Failure']('unavailable')
+        self.m['out']=unavailable
+        with self.assertRaisesRegex(self.m['Failure'],'unavailable'):self.runstep('inspect')
+        self.assertFalse(self.calls)
+
     def test_readonly(self):
         self.assertIn('eligible',self.runstep('check'))
         self.assertFalse(self.calls)

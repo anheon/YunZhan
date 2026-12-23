@@ -286,6 +286,35 @@ public class Test {
     Req(prompts==3);
     Console.WriteLine("Recheck, snapshot confirmation and stopped key validation OK");
  }
+ static void TestInspect(){
+    var m=Machine.New();m.Host="1.1.1.1";m.Name="检查";
+    var payload=Engine.Payload(m,"inspect");
+    Req(payload.Contains("\"act\":\"inspect\"")&&!payload.Contains(m.Password)&&!payload.Contains(m.Id));
+    bool changed=false;
+    using(var b=new Engine.Batch(()=>Fake("batchInspect"))){
+        b.Run(m,"inspect",x=>{},()=>changed=true);
+        MustFail(()=>b.Run(m,"install",x=>{},()=>changed=true));
+    }
+    foreach(var op in new[]{"batchDouble","batchConflict","batchEOF","batchSnapshotready"}){
+        using(var b=new Engine.Batch(()=>Fake(op)))MustFail(()=>b.Run(m,"inspect",x=>{},()=>changed=true));
+    }
+    using(var c=new System.Threading.CancellationTokenSource(400))
+    using(var b=new Engine.Batch(()=>Fake("batchWait"))){
+        bool stopped=false;
+        try{b.Run(m,"inspect",x=>{},null,cancel:c.Token);}
+        catch(OperationCanceledException){stopped=true;}
+        Req(stopped);
+    }
+    Req(!changed&&!m.Eligible&&!m.InUse);
+    string fp="SHA256:"+new string('A',43);
+    var prompt="The authenticity of host 'host' can't be established.\r\nED25519 key fingerprint is "+fp+".\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])?";
+    Req(Shell.HostFingerprint(prompt)==fp&&Shell.HostFingerprint(prompt.Replace(fp,"invalid"))=="");
+    Req(Shell.HostFingerprint("root@host's password: ")=="");
+    Req(Engine.SshError("REMOTE HOST IDENTIFICATION HAS CHANGED!").Contains("指纹"));
+    Req(Engine.SshError("Permission denied (publickey)").Contains("登录失败"));
+    Req(Engine.SshError("banner "+m.Password)==null);
+    Console.WriteLine("SSH prompt, failure diagnostics, read-only inspection, cancellation and conflicting replies OK");
+ }
  static void TestClockCorrection(){
     var t=new DateTimeOffset(DateTime.Today.AddHours(12)).ToUnixTimeSeconds();
     using(var db=new History(true)){
@@ -545,7 +574,11 @@ public class Test {
            int i=0;string line;
            while((line=input.ReadLine())!=null){
                i++;
-               if(op=="batchRecover"){
+               if(op=="batchInspect")w.WriteLine("YZ1|inventory|clear");
+               else if(op=="batchConflict")w.WriteLine("YZ1|error|conflict");
+               else if(op=="batchDouble"){w.WriteLine("YZ1|inventory|clear");w.WriteLine("YZ1|eligible|OK");}
+               else if(op=="batchWait")System.Threading.Thread.Sleep(30000);
+               else if(op=="batchRecover"){
                    if(i>1)w.WriteLine("YZ1|public|"+new string('A',43)+"=");
                    w.WriteLine("YZ1|access|dynamic");
                    w.WriteLine("YZ1|stopped|"+new string('f',64));
@@ -641,7 +674,7 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
+    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;

@@ -112,7 +112,7 @@ public partial class Shell {
         }
         n.Eligible=false;
     }
-    async Task Execute(Engine.Batch batch,Machine root,Machine n,string op,bool? wide,Action<string> echo){
+    async Task Execute(Engine.Batch batch,Machine root,Machine n,string op,bool? wide,Action<string> echo,System.Threading.CancellationToken cancel=default(System.Threading.CancellationToken)){
         try{
             if(op=="install"||op=="repair")n.RequestedDynamic=wide;
             if(root.Demo){await Task.Delay(160);Simulate(n,op,wide??n.DynamicIp);}
@@ -122,7 +122,7 @@ public partial class Shell {
                     ()=>Dispatcher.Invoke(()=>Engine.MarkForCheck(n,op,Persist)),
                     pin=>Dispatcher.Invoke(()=>Ask("恢复节点的本地档案",
                         root.Name+"  "+root.Host+"  "+n.Label+"  "+n.Port+"\n\n已核对归属及文件清单。请核对证书 SHA-256 指纹：\n"+pin+
-                        "\n\n确认后只保存本地档案，不改变远端状态，跳过此协议的部署。如需修复，请返回协议管理。"))));
+                        "\n\n确认后只保存本地档案，不改变远端状态，跳过此协议的部署。如需修复，请返回协议管理。")),cancel));
                 if(n.OS!="")root.OS=n.OS;
             }
             n.Last=Stamp();
@@ -149,13 +149,14 @@ public partial class Shell {
             MessageBox.Show("请先检查未确认的节点，旧节点仅支持只读操作。","云栈");return;
         }
         if(!root.Demo&&op!="check"&&op!="install"&&!Ask("确认"+verbs[op],ConfirmText(root,list,op,wide)))return;
-        Page("我的服务器",verbs[op]+"协议",root.Name+(root.Demo?"    /    离线模拟":"    /    如出现 SSH 窗口，请先核对主机指纹"),root);
+        Page("我的服务器",verbs[op]+"协议",root.Name+(root.Demo?"    /    离线模拟":"    /    首次连接请核对 SSH 主机指纹"),root);
         var bar=new ProgressBar{Minimum=0,Maximum=list.Count,Height=6,Foreground=B(Blue)};
         var logs=V();var failed=new List<Machine>();
         Add(bar);Add(logs,12);Busy(true);
         var batch=new Engine.Batch();
         try{
             if(!root.Demo&&op!="check")Engine.Snapshot(nodes);
+            var cancel=!root.Demo&&(op=="check"||op=="install")?ReadProgress("正在通过 SSH 只读检查…"):default(System.Threading.CancellationToken);
             var passed=new List<Machine>();
             foreach(var n in list){
                 var status=T("正在检查…",13,Muted);
@@ -163,7 +164,8 @@ public partial class Shell {
                 n.Note="";
                 Action<string> echo=line=>{status.Text=line;AppendNote(n,line);};
                 try{
-                    await Execute(batch,root,n,op=="install"?"check":op,op=="install"?null:wide,echo);
+                    await Execute(batch,root,n,op=="install"?"check":op,op=="install"?null:wide,echo,cancel);
+                    cancel.ThrowIfCancellationRequested();
                     if(op=="install"&&n.InUse){
                         status.Text="已找回 "+n.Label+" 档案，已跳过部署。"+(n.State=="需检查"?"请到协议管理核对并修复。":n.State);
                         bar.Value++;
@@ -174,7 +176,8 @@ public partial class Shell {
                             status.Text="未发现本次部署的服务，可返回管理页更换端口并重新预检。";
                         else status.Text=!root.Demo&&(op=="upgrade"||op=="remove")?n.Note:n.State;
                     }
-                }catch(Exception ex){
+                }catch(OperationCanceledException){status.Text="已取消";throw;}
+                catch(Exception ex){
                     echo(ex.Message);if(op=="upgrade"||op=="remove")status.Text=n.Note;
                     failed.Add(n);if(!root.Demo){n.State="需检查";n.Missing=false;}n.Eligible=false;
                 }
@@ -182,6 +185,8 @@ public partial class Shell {
                 Db(root).Log(root.Id,n.Label+" · "+(op=="install"?"预检":verbs[op])+" · "+n.State);
                 if(op!="install"||failed.Contains(n))bar.Value++;
             }
+            EndRead();
+            cancel.ThrowIfCancellationRequested();
             if(op=="install"&&passed.Count>0){
                 if(!root.Demo&&!Ask("确认部署通过检查的协议",ConfirmText(root,passed,op,wide))){
                     Add(T("已取消部署。没有写入服务器。",14,Muted),12);
@@ -199,9 +204,10 @@ public partial class Shell {
                 }
             }
             if(failed.Count>0)Add(Tip("未完成 "+failed.Count+" 项。其他协议保持各自的结果。回执不明时请先检查，确认后再部署。"),12);
-        }catch(Exception ex){Add(Tip("已暂停后续操作。"+ex.Message+" 请先备份现有档案。"),12);}
+        }catch(OperationCanceledException){Add(Tip("已取消连接，已停止后续操作。"),12);}
+        catch(Exception ex){Add(Tip("已暂停后续操作。"+ex.Message+" 请先备份现有档案。"),12);}
         finally{
-            batch.Dispose();
+            EndRead();batch.Dispose();
             Busy(false);
             Add(Actions(Btn("返回管理",()=>Hub(root)),failed.Count>0?Lite("复查失败项",()=>RunGroup(root,failed,"check")):null,
                 root.Instances().Any(n=>n.Ready)?Lite("立即测速",()=>Bench(root)):null,

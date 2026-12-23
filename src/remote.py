@@ -43,7 +43,8 @@ def out(*args):
     return call(*args).stdout.decode('utf-8','replace').strip()
 def valid(data):
     need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
-    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats'],'未知操作')
+    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect'],'未知操作')
+    if data['act']=='inspect':return
     need(type(data['port']) is int and 1024<=data['port']<=65535,'服务端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
     if data['act']=='install':
@@ -189,21 +190,39 @@ def service_inventory():
         if fields[1:3]!=['not-found','inactive']:rows.append(line)
     return rows
 
-def clean_host(port,ram=None,free=None):
-    if ram is not None:need(ram>=155 and free>=300,'至少需要 155 MB 可用内存和 300 MB 可用磁盘')
-    pids=siblings()
-    need(not udp(port),'所选端口已被占用，请换端口')
+def guard_services(pids):
+    # Only siblings authenticated by siblings() may be excluded. Also catch
+    # stopped units, orphaned directories and rules left under another protocol.
+    for kind in KINDS:
+        if 'yz_'+kind in sibling_tables:continue
+        root=ROOT.parent/('yunzhan-'+kind)
+        unit=UNIT.parent/('yunzhan-'+kind+'.service')
+        need(not os.path.lexists(root) and not os.path.lexists(unit),
+             '发现已有云栈服务或残留（'+kind+'）。请使用原档案或恢复备份，未改动服务器。')
     names='\n'.join(row for row in service_inventory() if not any(row.split()[:1]==['yunzhan-'+k[3:]+'.service'] for k in sibling_tables))
-    need(not re.search(r'(?im)^[^\s]*(sing-box|hysteria|xray|v2ray|shadowsocks|jp-hy2|jp-ss-download|yunzhan-(?:hy2|wg|anytls|vless)|wg-quick@[^.\s]+)\S*\.service\b',names),'检测到其他代理或隧道服务，为防冲突仅允许检查')
+    match=re.search(r'(?im)^[^\s]*(sing-box|hysteria|xray|v2ray|shadowsocks|mihomo|anytls|tuic|ssserver|jp-hy2|jp-ss-download|yunzhan-(?:hy2|wg|anytls|vless)|wg-quick@[^.\s]+)\S*\.service\b',names)
+    if match:
+        unit=re.sub(r'[^a-zA-Z0-9_.@-]','?',match.group())[:100]
+        raise Failure('检测到其他代理或隧道服务（'+unit+'），已停止自动部署')
     need(not out('ip','-o','link','show','type','wireguard'),'已有 WireGuard 接口，拒绝更改')
-    need(not any(re.search(r'^\s*\S+\s+\S+\s+\S+\s+\S+\s+.*?"(sing-box|ssserver|xray|v2ray|hysteria|mihomo)"',i,re.I) for i in out('ss','-Hlntup').splitlines()
+    need(not any(re.search(r'^\s*\S+\s+\S+\s+\S+\s+\S+\s+.*?"(sing-box|ssserver|xray|v2ray|hysteria2?|mihomo|anytls|tuic)"',i,re.I) for i in out('ss','-Hlntup').splitlines()
         if not (pids and re.findall(r'\bpid=(\d+)',i) and set(re.findall(r'\bpid=(\d+)',i))<=pids)),'已有代理进程在监听，拒绝更改')
-    need(not any(Path(p).exists() for p in ('/opt/jp-hy2','/opt/jp-ss-download','/etc/sing-box/config.json','/etc/wireguard/wg0.conf','/etc/hysteria/config.yaml')),'主机已有其他代理配置，已停止')
+    need(not any(Path(p).exists() for p in ('/opt/jp-hy2','/opt/jp-ss-download','/etc/sing-box/config.json','/etc/wireguard/wg0.conf','/etc/hysteria/config.yaml','/etc/hysteria/config.yml','/usr/local/etc/xray/config.json','/etc/xray/config.json')),'主机已有其他代理配置，已停止')
     known={line.split()[0] for line in names.splitlines() if line.strip()}
     for s in ['ufw','firewalld','netfilter-persistent','docker','fail2ban']:
         if s+'.service' in known:
             need(stable_state(s+'.service')!='active','需要手工兼容已有的服务：'+s)
-    need(TABLE not in out('nft','list','tables') and PREFIX not in out('nft','list','ruleset'),'检测到同名防火墙项，拒绝接管')
+    tables=out('nft','list','tables')
+    rules=out('nft','list','ruleset')
+    for kind in KINDS:
+        if 'yz_'+kind not in sibling_tables:
+            need('yz_'+kind not in tables and 'yz-'+kind+'-' not in rules,'检测到同名防火墙项，拒绝接管')
+
+def clean_host(port,ram=None,free=None):
+    if ram is not None:need(ram>=155 and free>=300,'至少需要 155 MB 可用内存和 300 MB 可用磁盘')
+    pids=siblings()
+    need(not udp(port),'所选端口已被占用，请换端口')
+    guard_services(pids)
     mode=filter_mode()
     say('check','端口空闲，未发现冲突 · '+mode)
     return mode
@@ -749,6 +768,11 @@ def main(data):
     arch,ram,free=oscheck()
     if data['act']=='stats':
         monitor()
+        return
+    if data['act']=='inspect':
+        sibling_tables.clear()
+        guard_services(set())
+        say('inventory','clear')
         return
     lock=None
     lock_path=Path('/run/lock/yunzhan-hy2.lock')
