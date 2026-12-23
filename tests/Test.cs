@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Windows;
@@ -286,6 +287,72 @@ public class Test {
     Req(prompts==3);
     Console.WriteLine("Recheck, snapshot confirmation and stopped key validation OK");
  }
+ static byte[] UpdateBundle(string extra=null){
+    using(var data=new MemoryStream()){
+        using(var zip=new ZipArchive(data,ZipArchiveMode.Create,true)){
+            foreach(string name in AppUpdate.Files){
+                byte[] bytes=name=="YunZhan.exe"?File.ReadAllBytes(Path.Combine(root,"..",name)):
+                    Encoding.UTF8.GetBytes(name=="NOTICE.txt"?"YunZhan "+AppUpdate.Current.ToString(3):"new "+name);
+                using(var stream=zip.CreateEntry(name).Open())stream.Write(bytes,0,bytes.Length);
+            }
+            if(extra!=null)using(var stream=zip.CreateEntry(extra).Open())stream.WriteByte(42);
+        }
+        return data.ToArray();
+    }
+ }
+ static string ReleaseJson(string tag,byte[] zip){
+    string name="YunZhan-"+tag+"-win-x64.zip";
+    return new JavaScriptSerializer().Serialize(new {tag_name=tag,draft=false,prerelease=false,
+        assets=new[]{new {name=name,browser_download_url=AppUpdate.Releases+"/download/"+tag+"/"+name,
+            state="uploaded",size=zip.Length,digest="sha256:"+AppUpdate.Hash(zip)}}});
+ }
+ static void TestUpdates(){
+    Req(!new JavaScriptSerializer().Deserialize<Preferences>("{\"Auto\":true}").AutoUpdate);
+    var current=AppUpdate.Current;
+    var prior=new Version(1,0,0,0);
+    string tag="v"+current.ToString(3);
+    var bytes=UpdateBundle();
+    var latest=ReleaseJson(tag,bytes);
+    Req(AppUpdate.Parse(latest,current)==null&&AppUpdate.Parse(latest,new Version(20,0,0,0))==null);
+    Req(AppUpdate.Parse(ReleaseJson("v2.10.0",bytes),new Version(2,9,9,0)).Target==new Version(2,10,0,0));
+    foreach(string bad in new[]{latest.Replace("false","true"),latest.Replace(tag,"v1.3"),latest.Replace(tag,tag+"-rc"),
+            latest.Replace("sha256:","sha1:"),latest.Replace("github.com","example.com"),latest.Replace("uploaded","pending")}){
+        MustFail(()=>AppUpdate.Parse(bad,prior));
+    }
+    Req(AppUpdate.TrustedRedirect(new Uri("https://release-assets.githubusercontent.com/a")));
+    foreach(string uri in new[]{"http://release-assets.githubusercontent.com/a","https://objects.githubusercontent.com.example.org/",
+        "https://other@objects.githubusercontent.com/","https://objects.githubusercontent.com:8443/"}){
+        Req(!AppUpdate.TrustedRedirect(new Uri(uri)));
+    }
+    foreach(var extra in new[]{"YunZhan.exe","../outside","plugin.dll"}){
+        var malformed=UpdateBundle(extra);
+        MustFail(()=>AppUpdate.Parse(ReleaseJson(tag,malformed),prior).Verify(malformed));
+    }
+    var item=AppUpdate.Parse(latest,prior);
+    var corrupt=(byte[])bytes.Clone();corrupt[0]^=1;
+    MustFail(()=>item.Verify(corrupt));MustFail(()=>item.Verify(new byte[1]));
+    var folder=Directory.CreateDirectory(Path.Combine(root,"更新 测试 "+Guid.NewGuid().ToString("N"))).FullName;
+    foreach(string name in AppUpdate.Files)File.WriteAllText(Path.Combine(folder,name),name=="NOTICE.txt"?"YunZhan "+current.ToString(3):"old");
+    File.WriteAllText(Path.Combine(folder,"personal.txt"),"keep");
+    var original=AppUpdate.Files.ToDictionary(n=>n,n=>File.ReadAllBytes(Path.Combine(folder,n)));
+    Action unchanged=()=>Req(original.All(k=>File.ReadAllBytes(Path.Combine(folder,k.Key)).SequenceEqual(k.Value)));
+    MustFail(()=>item.ReplaceFiles(folder,null));unchanged();
+    var wrong=AppUpdate.Parse(ReleaseJson("v20.0.0",bytes),prior);
+    wrong.Verify(bytes);MustFail(()=>wrong.ReplaceFiles(folder,null));unchanged();
+    item.Verify(bytes);
+    MustFail(()=>item.ReplaceFiles(folder,v=>{throw new IOException();}));unchanged();
+    using(var locked=File.Open(Path.Combine(folder,"GUIDE.md"),FileMode.Open,FileAccess.Read,FileShare.Read)){
+        MustFail(()=>item.ReplaceFiles(folder,null));
+    }
+    unchanged();
+    Version registered=null;
+    item.ReplaceFiles(folder,v=>registered=v);
+    Req(registered==current&&File.ReadAllText(Path.Combine(folder,"GUIDE.md"))=="new GUIDE.md");
+    Req(File.ReadAllText(Path.Combine(folder,"personal.txt"))=="keep");
+    AppUpdate.Cleanup(folder);
+    Req(Directory.GetFiles(folder).Length==AppUpdate.Files.Length+1&&Directory.GetDirectories(folder).Length==0);
+    Console.WriteLine("Update metadata, package integrity, file allowlist, replacement and rollback OK");
+ }
  static void TestInspect(){
     var m=Machine.New();m.Host="1.1.1.1";m.Name="检查";
     var payload=Engine.Payload(m,"inspect");
@@ -378,7 +445,7 @@ public class Test {
         using(var db=new History())using(var reader=new History()){
             Sql(db,"PRAGMA busy_timeout=50");
             db.Log("id","before");
-            db.SavePreferences(new Preferences{Theme=1});
+            db.SavePreferences(new Preferences{Theme=1,AutoUpdate=true});
             Sql(reader,"BEGIN;SELECT * FROM events");
             try{MustFail(db.Clear);}finally{Sql(reader,"COMMIT");}
             Req(db.Recent<string>("log").Single().EndsWith("before"));
@@ -387,12 +454,12 @@ public class Test {
             Req(reader.Recent<string>("log").First().EndsWith("after"));
             Sql(db,"CREATE TRIGGER refuse BEFORE DELETE ON events WHEN OLD.k='prefs' BEGIN SELECT RAISE(ABORT,'trim failed'); END");
             MustFail(()=>db.SavePreferences(new Preferences{Theme=2}));
-            Req(db.Recent<Preferences>("prefs").Single().Theme==1);
+            Req(db.Recent<Preferences>("prefs").Single().Theme==1&&db.Recent<Preferences>("prefs").Single().AutoUpdate);
         }
         using(var db=new History()){
             Req(db.Last("id")!=null&&db.Recent<string>("log").Count==2);
             db.Clear();
-            Req(db.Last("id")==null&&db.Recent<string>("log").Count==0&&db.Recent<Preferences>("prefs").Single().Theme==1);
+            Req(db.Last("id")==null&&db.Recent<string>("log").Count==0&&db.Recent<Preferences>("prefs").Single().Theme==1&&db.Recent<Preferences>("prefs").Single().AutoUpdate);
         }
         using(var db=new History(true)){
             for(int i=0;i<15;i++)db.Add("test","n",new Score{Node="n",Cold=i});
@@ -674,7 +741,7 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
+    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestUpdates();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;

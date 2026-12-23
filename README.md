@@ -1,8 +1,8 @@
-# 云栈 · YunZhan 2.0
+# 云栈 · YunZhan 2.1
 
 **在一个 Windows 窗口里管理自己的 Debian VPS，比较从本机到节点的网络表现，并导出 Mihomo 配置。**
 
-v2.0.6 · Windows x64 · 中文界面 · [使用指南](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
+v2.1.0 · Windows x64 · 中文界面 · [使用指南](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
 
 ![云栈 2.0 离线演示，显示四种协议的独立管理入口](docs/preview.png)
 
@@ -32,6 +32,10 @@ v2.0.6 · Windows x64 · 中文界面 · [使用指南](docs/guide.md) · [验�
 
 - 监控页会在同一连接上连续采集最多 12 次，显示服务内存及自动重启次数。缺少可比较样本时不计入网速均值。
 - 单个运行中协议可手动更新到云栈固定的内核版本。更新失败时会尝试恢复已校验的旧内核。详见[维护与恢复说明](docs/guide.md)。
+
+## 软件更新
+
+在「软件设置 → 软件更新」中选择「检查更新」。有新版本时可下载并在退出时安装，或立即重启更新。自动更新默认关闭，开启后在启动时及每 24 小时检查 GitHub 正式版。详见[软件更新说明](docs/guide.md#软件更新)。
 
 ## 环境与升级
 

@@ -86,10 +86,11 @@ public partial class Shell {
     }
     public void Settings(){
         Page("软件设置","软件设置","选项保存在当前 Windows 账号内");
+        UpdatePanel();
         var theme=Choice(prefs.Theme,"跟随系统","浅色","深色");
         var auto=Option("自动监控已保存服务器 · 仅使用已核对的 SSH 主机和非交互登录",prefs.Auto);
         Add(Card(V(Split(T("窗口主题",16,Ink,true),theme),Pad(auto,0,18),
-            Pad(T("监控页 5 秒刷新，其他页面每 30 秒轮询一台，最小化后每 5 分钟轮询一台。关闭软件即停止。",13,Muted),0,10))));
+            Pad(T("监控页 5 秒刷新，其他页面每 30 秒轮询一台，最小化后每 5 分钟轮询一台。关闭软件即停止。",13,Muted),0,10))),14);
         var values=new[]{prefs.Raw,prefs.Minute,prefs.Hour,prefs.Tests,prefs.Logs}.Select(x=>Field(x.ToString(),4)).ToArray();
         string[] names={"高频","分钟","小时","测速","日志"};
         Add(Card(V(Heading("保留天数","保存时清理过期记录。每日趋势与累计流量保留至手动清除。"),
@@ -98,14 +99,14 @@ public partial class Shell {
             var days=values.Select(v=>{int x;Engine.Check(int.TryParse(v.Text,out x)&&x>=1&&x<=3650,"保留天数范围为 1 至 3650。");return x;}).ToArray();
             if(days[0]<prefs.Raw||days[1]<prefs.Minute||days[2]<prefs.Hour||days[3]<prefs.Tests||days[4]<prefs.Logs)
                if(!Ask("缩短保留期","超期记录将立即清除，继续吗？"))return;
-            var updated=new Preferences{Theme=theme.SelectedIndex,Auto=auto.IsChecked==true,Raw=days[0],Minute=days[1],Hour=days[2],Tests=days[3],Logs=days[4]};
+            var updated=new Preferences{AutoUpdate=prefs.AutoUpdate,Theme=theme.SelectedIndex,Auto=auto.IsChecked==true,Raw=days[0],Minute=days[1],Hour=days[2],Tests=days[3],Logs=days[4]};
             ApplyPreferences(updated);
             Theme(prefs.Theme);main.Background=B(Gray);
             nextPoll=pollClock.ElapsedMilliseconds+5000;banner="设置已保存";Settings();
         }),Lite("使用指南",Help)),10);
-        Add(Card(V(Heading("内核与更新","云栈 2.0.6   ·   部署使用 sing-box 1.14.10，安装时校验发布包。不会自动升级已有节点。"),
+        Add(Card(V(Heading("服务端与测速内核","部署使用 sing-box 1.14.10，安装时校验发布包。不会自动升级已有节点。"),
             Pad(T(kernel==""?"测速时选择本机可信的 Mihomo 程序。本次会话内记住选择。":kernel,13,Muted),0,10),
-            Pad(Actions(Lite("选择测速内核",()=>{if(SelectCore())Settings();}),Lite("查看发布版本",()=>System.Diagnostics.Process.Start("https://github.com/anheon/YunZhan/releases"))),0,8))),14);
+            Pad(Actions(Lite("选择测速内核",()=>{if(SelectCore())Settings();})),0,8))),14);
     }
 
 }
