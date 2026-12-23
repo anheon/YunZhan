@@ -103,7 +103,7 @@ public partial class Shell {
             Theme(prefs.Theme);main.Background=B(Gray);
             nextPoll=pollClock.ElapsedMilliseconds+5000;banner="设置已保存";Settings();
         }),Lite("使用指南",Help)),10);
-        Add(Card(V(Heading("内核与更新","云栈 2.0.4   ·   部署使用 sing-box 1.14.10，安装时校验发布包。不会自动升级已有节点。"),
+        Add(Card(V(Heading("内核与更新","云栈 2.0.5   ·   部署使用 sing-box 1.14.10，安装时校验发布包。不会自动升级已有节点。"),
             Pad(T(kernel==""?"测速时选择本机可信的 Mihomo 程序。本次会话内记住选择。":kernel,13,Muted),0,10),
             Pad(Actions(Lite("选择测速内核",()=>{if(SelectCore())Settings();}),Lite("查看发布版本",()=>System.Diagnostics.Process.Start("https://github.com/anheon/YunZhan/releases"))),0,8))),14);
     }
