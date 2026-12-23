@@ -63,22 +63,30 @@ public class History:IDisposable {
     static extern int sqlite3_exec(IntPtr db,byte[] sql,Callback callback,IntPtr arg,IntPtr error);
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)]
     static extern int sqlite3_close(IntPtr db);
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)]
+    static extern int sqlite3_get_autocommit(IntPtr db);
     IntPtr db;
     bool memory;
     public static long Now{get{return DateTimeOffset.UtcNow.ToUnixTimeSeconds();}}
     public static string Local(long t){return DateTimeOffset.FromUnixTimeSeconds(t).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");}
     public History(bool demo=false){
         memory=demo;
-        if(!demo)Directory.CreateDirectory(Engine.Home);
-        Engine.Check(sqlite3_open16(demo?":memory:":Path.Combine(Engine.Home,"history.db"),out db)==0,"无法打开历史数据库。");
-        Query(@"PRAGMA busy_timeout=3000;
+        Open();
+    }
+    void Open(){
+        if(!memory)Directory.CreateDirectory(Engine.Home);
+        try{
+          Engine.Check(sqlite3_open16(memory?":memory:":Path.Combine(Engine.Home,"history.db"),out db)==0,"无法打开历史数据库。");
+          Query(@"PRAGMA busy_timeout=3000;
           CREATE TABLE IF NOT EXISTS events(t INTEGER,k TEXT,id TEXT,data TEXT);
           CREATE INDEX IF NOT EXISTS search ON events(k,id,t);
+          CREATE INDEX IF NOT EXISTS event_order ON events(k);
           CREATE TABLE IF NOT EXISTS trend(id TEXT,step INTEGER,t INTEGER,c INTEGER,m INTEGER,d INTEGER,n INTEGER,rx INTEGER,tx INTEGER,PRIMARY KEY(id,step,t));
           CREATE TABLE IF NOT EXISTS usage(id TEXT,day TEXT,bytes INTEGER,PRIMARY KEY(id,day));");
-        // Legacy buckets have no independent count for valid rate observations.
-        if(!Query("PRAGMA table_info(trend)").Any(r=>r[1]=="rates"))
-            Query("ALTER TABLE trend ADD COLUMN rates INTEGER");
+          // Legacy buckets have no independent count for valid rate observations.
+          if(!Query("PRAGMA table_info(trend)").Any(r=>r[1]=="rates"))
+              Query("ALTER TABLE trend ADD COLUMN rates INTEGER");
+        }catch{Dispose();throw;}
     }
     public void Dispose(){if(db!=IntPtr.Zero){sqlite3_close(db);db=IntPtr.Zero;}}
     // SQL metadata is ASCII. User-provided content only enters as encrypted base64.
@@ -105,17 +113,40 @@ public class History:IDisposable {
         Query("INSERT INTO events VALUES("+Now+","+Q(kind)+","+Q(id)+","+Q(Encode(item))+")");
     }
     public List<T> Recent<T>(string kind,string id=null,int count=50){
-        return Query("SELECT data FROM events WHERE k="+Q(kind)+(id==null?"":" AND id="+Q(id))+" ORDER BY t DESC,rowid DESC LIMIT "+count)
+        // The wall clock can go backwards. Events are inserted, never updated.
+        return Query("SELECT data FROM events WHERE k="+Q(kind)+(id==null?"":" AND id="+Q(id))+" ORDER BY rowid DESC LIMIT "+count)
           .Select(r=>Decode<T>(r[0])).ToList();
     }
     internal List<Score> RecentTests(IEnumerable<string> nodeIds){
         var ids=nodeIds.Distinct().Select(Q).ToArray();
         if(ids.Length==0)return new List<Score>();
-        return Query("SELECT data FROM events WHERE k='test' AND id IN ("+String.Join(",",ids)+") ORDER BY t DESC,rowid DESC LIMIT 15")
+        return Query("SELECT data FROM events WHERE k='test' AND id IN ("+String.Join(",",ids)+") ORDER BY rowid DESC LIMIT 15")
             .Select(r=>Decode<Score>(r[0])).ToList();
     }
     public void Log(string id,string line){Add("log",id,Local(Now)+"   "+line);}
-    public void Clear(){Query("BEGIN;DELETE FROM events WHERE k<>'prefs';DELETE FROM trend;DELETE FROM usage;COMMIT;VACUUM;");}
+    void Transaction(Action action){
+        Query("BEGIN IMMEDIATE");
+        try{
+            action();
+            Query("COMMIT");
+        }catch{
+            // SQLITE_BUSY at COMMIT leaves the transaction open. Other errors
+            // can already have rolled it back.
+            if(sqlite3_get_autocommit(db)==0){
+                try{Query("ROLLBACK");}
+                catch{Dispose();if(!memory)Open();}
+            }
+            throw;
+        }
+    }
+    public void Clear(){
+        Transaction(()=>Query("DELETE FROM events WHERE k<>'prefs';DELETE FROM trend;DELETE FROM usage;"));
+        try{Query("VACUUM");}
+        catch(InvalidOperationException ex){throw new InvalidOperationException("历史记录已清除，数据库压缩未完成。",ex);}
+    }
+    internal void SavePreferences(Preferences p){
+        Transaction(()=>{Add("prefs","",p);Trim(p);});
+    }
     public void Trim(Preferences p){
         Query("DELETE FROM events WHERE (k='log' AND t<"+(Now-p.Logs*86400L)+") OR (k='test' AND t<"+(Now-p.Tests*86400L)+") OR (k='version' AND t<"+(Now-p.Tests*86400L)+");"+
               "DELETE FROM events WHERE k='prefs' AND rowid<>(SELECT MAX(rowid) FROM events WHERE k='prefs');"+
@@ -137,8 +168,7 @@ public class History:IDisposable {
         // After clock correction the first sample is a new counter baseline.
         if(dt<0)last=null;
         s.RateKnown=false;s.Down=0;s.Sent=0;s.Delta=-1;
-        Query("BEGIN IMMEDIATE");
-        try{
+        Transaction(()=>{
             if(last!=null&&last.Boot==s.Boot&&last.Rx<=s.Rx&&last.Tx<=s.Tx){
                 var rx=s.Rx-last.Rx;var tx=s.Tx-last.Tx;
                 if(dt<=600){s.RateKnown=true;s.Down=rx/dt;s.Sent=tx/dt;}
@@ -160,8 +190,7 @@ public class History:IDisposable {
                     "ON CONFLICT(id,step,t) DO UPDATE SET "+update);
             }
             Query("DELETE FROM events WHERE k='last' AND id="+Q(id));Add("last",id,s);
-            Query("COMMIT");
-        }catch{Query("ROLLBACK");throw;}
+        });
     }
     void Increment(string id,long at,long bytes){
         Query("INSERT INTO usage VALUES("+Q(id)+","+Q(Day(at))+","+bytes+") ON CONFLICT(id,day) DO UPDATE SET bytes=bytes+excluded.bytes");
@@ -182,9 +211,19 @@ public class History:IDisposable {
         result.AppendLine("\nid,day,observed_bytes");
         foreach(var r in Query("SELECT id,day,bytes FROM usage ORDER BY day"))result.AppendLine(String.Join(",",r));
         result.AppendLine("\nnode_id,time_local,mode,cold_ms,repeat_ms,jitter_ms,success_pct,MBps");
-        foreach(var score in Recent<Score>("test",null,100000))
+        foreach(var score in AllTests())
             result.AppendLine(String.Join(",",score.Node,score.When,score.Level,score.Cold,score.Repeat,score.Jitter,score.Success,score.DownloadFailed?"":score.Speed.ToString(CultureInfo.InvariantCulture)));
         return result.ToString();
+    }
+    IEnumerable<Score> AllTests(){
+        // Read small batches without holding every decrypted score in memory.
+        string before="";
+        while(true){
+            var rows=Query("SELECT rowid,data FROM events WHERE k='test'"+before+" ORDER BY rowid DESC LIMIT 512");
+            foreach(var row in rows)yield return Decode<Score>(row[1]);
+            if(rows.Count<512)yield break;
+            before=" AND rowid<"+long.Parse(rows.Last()[0],CultureInfo.InvariantCulture);
+        }
     }
 }
 }

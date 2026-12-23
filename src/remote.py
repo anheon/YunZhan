@@ -178,19 +178,28 @@ def filter_mode():
     if not chains:return 'isolated'
     need(len(chains)==1 and (chains[0]['family'],chains[0]['table'],chains[0]['name'])==('inet','filter','input'),'存在非标准防火墙链，停止自动部署')
     return 'filter'
+def service_inventory():
+    files=out('systemctl','list-unit-files','--type=service','--no-legend','--no-pager')
+    loaded=out('systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain')
+    # A removed unit can remain cached as not-found/inactive. All other
+    # states, including transitions and incomplete responses, need review.
+    rows=files.splitlines()
+    for line in loaded.splitlines():
+        fields=line.split()
+        if fields[1:3]!=['not-found','inactive']:rows.append(line)
+    return rows
+
 def clean_host(port,ram=None,free=None):
     if ram is not None:need(ram>=155 and free>=300,'至少需要 155 MB 可用内存和 300 MB 可用磁盘')
     pids=siblings()
     need(not udp(port),'所选端口已被占用，请换端口')
-    names=out('systemctl','list-unit-files','--type=service','--no-legend','--no-pager')
-    names='\n'.join(row for row in names.splitlines() if not any(row.split()[:1]==['yunzhan-'+k[3:]+'.service'] for k in sibling_tables))
+    names='\n'.join(row for row in service_inventory() if not any(row.split()[:1]==['yunzhan-'+k[3:]+'.service'] for k in sibling_tables))
     need(not re.search(r'(?im)^[^\s]*(sing-box|hysteria|xray|v2ray|shadowsocks|jp-hy2|jp-ss-download|yunzhan-(?:hy2|wg|anytls|vless)|wg-quick@[^.\s]+)\S*\.service\b',names),'检测到其他代理或隧道服务，为防冲突仅允许检查')
     need(not out('ip','-o','link','show','type','wireguard'),'已有 WireGuard 接口，拒绝更改')
     need(not any(re.search(r'^\s*\S+\s+\S+\s+\S+\s+\S+\s+.*?"(sing-box|ssserver|xray|v2ray|hysteria|mihomo)"',i,re.I) for i in out('ss','-Hlntup').splitlines()
         if not (pids and re.findall(r'\bpid=(\d+)',i) and set(re.findall(r'\bpid=(\d+)',i))<=pids)),'已有代理进程在监听，拒绝更改')
     need(not any(Path(p).exists() for p in ('/opt/jp-hy2','/opt/jp-ss-download','/etc/sing-box/config.json','/etc/wireguard/wg0.conf','/etc/hysteria/config.yaml')),'主机已有其他代理配置，已停止')
-    loaded=out('systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain')
-    known={line.split()[0] for line in (names+'\n'+loaded).splitlines() if line.strip()}
+    known={line.split()[0] for line in names.splitlines() if line.strip()}
     for s in ['ufw','firewalld','netfilter-persistent','docker','fail2ban']:
         if s+'.service' in known:
             need(stable_state(s+'.service')!='active','需要手工兼容已有的服务：'+s)
@@ -374,9 +383,7 @@ def healthy(data):
         if isup() and listener_owned(data['port']) and matching_rules(data):return True
         time.sleep(.5)
     return False
-def erase(data):
-    need(own(data),'无法确认服务归属。')
-    marker=sha((ROOT/'owner.json').read_bytes())
+def stop_for_removal(data,marker):
     need(call('systemctl','disable','--now',SERVICE,ok=False).returncode==0,'停止服务或取消开机启动失败，已保留文件')
     def verify_stopped():
         result=call('systemctl','show','--property=LoadState,ActiveState,UnitFileState',SERVICE,ok=False)
@@ -394,11 +401,71 @@ def erase(data):
     need(PREFIX+data['id'][:12] not in out('nft','list','ruleset'),'未能确认防火墙已退出，请检查主机')
     verify_stopped()
     unchanged()
-    UNIT.unlink(missing_ok=True)
-    for f in ASSETS+('owner.json',):
-        (ROOT/f).unlink(missing_ok=True)
-    ROOT.rmdir()
+    return verify_stopped
+
+def erase(data):
+    # Keep the unit until the last unlink. A failed removal must leave a
+    # complete, verifiable node, without re-enabling a stopped service.
+    need(own(data),'无法确认服务归属。')
+    marker=sha((ROOT/'owner.json').read_bytes())
+    # Stop failed installs immediately. For a requested uninstall, prepare
+    # everything first so a staging error leaves the running service alone.
+    verify_stopped=stop_for_removal(data,marker) if data['act']=='install' else None
+    stage=Path(tempfile.mkdtemp(dir=ROOT.parent,prefix='.yz-remove-'))
+    keep=False
+    names=ASSETS+('owner.json',)
+    try:
+        original=ROOT.stat()
+        need(stage.stat().st_dev==original.st_dev,'无法在同一文件系统准备卸载恢复文件')
+        meta=json.loads((ROOT/'owner.json').read_bytes())
+        for name in names:
+            # Independent copy: creating a temporary hard link would invalidate
+            # the inventories of every other unit sharing this executable.
+            saved=stage/name
+            shutil.copyfile(ROOT/name,saved)
+            saved.chmod(0o755 if name=='sing-box' else 0o700 if name=='firewall' else 0o600)
+        def verify_backup():
+            need(sha((stage/'owner.json').read_bytes())==marker and inventory(stage)==meta['files'],'卸载恢复文件校验失败')
+        verify_backup()
+        if not verify_stopped:
+            need(own(data) and sha((ROOT/'owner.json').read_bytes())==marker,'准备期间文件已变化，未停止服务')
+            verify_stopped=stop_for_removal(data,marker)
+        verify_stopped()
+        need(own(data) and sha((ROOT/'owner.json').read_bytes())==marker,'准备期间文件已变化，已保留节点')
+        removed=[]
+        directory_removed=False
+        try:
+            for name in names:
+                (ROOT/name).unlink()
+                removed.append(name)
+            ROOT.rmdir()
+            directory_removed=True
+            need(UNIT.is_file() and not UNIT.is_symlink() and
+                 sha(UNIT.read_bytes())==meta['unit'],'服务单元已变化')
+            UNIT.unlink()
+        except BaseException as error:
+            try:
+                verify_backup()
+                if directory_removed:
+                    ROOT.mkdir(mode=0o755)
+                    ROOT.chmod(0o755)
+                else:
+                    need(not ROOT.is_symlink() and os.path.samestat(original,ROOT.stat()),'节点目录已变化')
+                for name in reversed(removed):
+                    # No overwrite, even if another file arrives during recovery.
+                    os.link(stage/name,ROOT/name,follow_symlinks=False)
+                    (stage/name).unlink()
+                need(own(data) and sha((ROOT/'owner.json').read_bytes())==marker,'恢复后清单不一致')
+            except BaseException as failure:
+                keep=True
+                raise Failure('卸载恢复受阻，请保管并核对 '+str(stage)) from failure
+            raise Failure('卸载未完成，已核对原文件。服务保持停止，排除故障后可重试卸载') from error
+    finally:
+        if not keep:
+            try:shutil.rmtree(stage)
+            except OSError:say('check','卸载恢复目录未能清理，请核对并妥善保管 '+str(stage))
     call('systemctl','daemon-reload')
+
 def download_core(tmp,machine,expected):
     name='sing-box-'+VERSION+'-linux-'+machine
     say('fetch','下载官方 sing-box '+VERSION+' 并校验 SHA-256')
@@ -750,10 +817,7 @@ def manage(data,peer,target,arch,ram,free):
             need(PREFIX not in rules and TABLE not in rules,'仍有同名防火墙项，请先核对')
         else:
             need(PREFIX+data['id'][:12] not in rules and not udp(data['port']),'存在同端口服务或防火墙残留，请先核对')
-        units=out('systemctl','list-unit-files','--type=service','--no-legend','--no-pager')
-        if pending:
-            units+='\n'+out('systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain')
-        need(not any(line.split()[:1]==[SERVICE] for line in units.splitlines()),'服务名仍有占用，未确认移除')
+        need(not any(line.split()[:1]==[SERVICE] for line in service_inventory()),'服务名仍有占用，未确认移除')
         if pending:
             say('notinstalled','OK')
             return

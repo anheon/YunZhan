@@ -339,6 +339,48 @@ public class Test {
     }finally{Engine.Home=prior;}
     Console.WriteLine("Snapshot retention, clock reset and future usage exclusion OK");
  }
+ static void Sql(History db,string sql){
+    typeof(History).GetMethod("Query",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(db,new object[]{sql});
+ }
+ static void TestHistoryTransactions(){
+    string prior=Engine.Home;
+    try{
+        Engine.Home=Path.Combine(root,Guid.NewGuid().ToString("N"));
+        using(var db=new History())using(var reader=new History()){
+            Sql(db,"PRAGMA busy_timeout=50");
+            db.Log("id","before");
+            db.SavePreferences(new Preferences{Theme=1});
+            Sql(reader,"BEGIN;SELECT * FROM events");
+            try{MustFail(db.Clear);}finally{Sql(reader,"COMMIT");}
+            Req(db.Recent<string>("log").Single().EndsWith("before"));
+            db.Record("id",new Sample{At=History.Now,Boot="one"});
+            db.Log("id","after");
+            Req(reader.Recent<string>("log").First().EndsWith("after"));
+            Sql(db,"CREATE TRIGGER refuse BEFORE DELETE ON events WHEN OLD.k='prefs' BEGIN SELECT RAISE(ABORT,'trim failed'); END");
+            MustFail(()=>db.SavePreferences(new Preferences{Theme=2}));
+            Req(db.Recent<Preferences>("prefs").Single().Theme==1);
+        }
+        using(var db=new History()){
+            Req(db.Last("id")!=null&&db.Recent<string>("log").Count==2);
+            db.Clear();
+            Req(db.Last("id")==null&&db.Recent<string>("log").Count==0&&db.Recent<Preferences>("prefs").Single().Theme==1);
+        }
+        using(var db=new History(true)){
+            for(int i=0;i<15;i++)db.Add("test","n",new Score{Node="n",Cold=i});
+            db.Log("n","first");
+            Sql(db,"UPDATE events SET t=t+3600");
+            db.Add("test","n",new Score{Node="n",Cold=15});
+            db.Log("n","latest");
+            Req(db.RecentTests(new[]{"n"}).Select(v=>v.Cold).SequenceEqual(Enumerable.Range(1,15).Reverse()));
+            Req(db.Recent<string>("log").First().EndsWith("latest"));
+            // Cover multiple full batches and a final partial one.
+            Sql(db,"WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM c WHERE i<1009) INSERT INTO events SELECT t,k,id,data FROM events,c WHERE rowid=1");
+            Req(db.Csv().Split('\n').Count(s=>s.StartsWith("n,"))==1025);
+        }
+        window.TestFailedWrites();
+    }finally{Engine.Home=prior;}
+    Console.WriteLine("Clear rollback, settings, profile writes, clock correction and CSV pagination OK");
+ }
  static void TestDownload(){
     var score=new Score{Node="sample",Level=1,Success=100,Cold=7,Repeat=4,Jitter=1};
     score.FinishDownload(()=>{throw new System.Net.WebException("503");});
@@ -599,7 +641,7 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestClockCorrection();TestDownload();TestReviewFixes();TestV2();
+    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;
@@ -607,6 +649,36 @@ public class Test {
  }
 }
 public partial class Shell {
+ internal void TestFailedWrites(){
+    var oldNodes=nodes;var oldPrefs=prefs;
+    try{
+        var method=typeof(History).GetMethod("Query",BindingFlags.NonPublic|BindingFlags.Instance);
+        method.Invoke(history,new object[]{"PRAGMA query_only=ON"});
+        try{
+            bool rejected=false;
+            try{ApplyPreferences(new Preferences{Auto=!oldPrefs.Auto});}catch(InvalidOperationException){rejected=true;}
+            Engine.Check(rejected&&prefs==oldPrefs,"设置写入失败后改变了当前设置");
+        }finally{method.Invoke(history,new object[]{"PRAGMA query_only=OFF"});}
+        foreach(var index in new[]{0,1}){
+            var m=Machine.New();m.Host="1.2.3.4";m.Name="fixture";
+            nodes=new List<Machine>{m};
+            var n=m.Instances()[index];n.Pin=new string('a',64);
+            Engine.AcceptReply(n,"check","absent","",0);
+            var original=n.Password;Persist();
+            bool rejected=false;
+            using(var block=File.Open(Engine.StorePath,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                try{ResetProfile(m,n);}catch(IOException){rejected=true;}catch(UnauthorizedAccessException){rejected=true;}
+            }
+            Persist();
+            Engine.Check(rejected&&nodes.Single()==m&&n.CanReset&&n.Password==original&&
+                Engine.Read(Engine.StorePath).Single().Instances()[index].Password==original,"重置失败后原凭据被更改");
+            var updated=ResetProfile(m,n);
+            var saved=Engine.Read(Engine.StorePath).Single().Instances()[index];
+            Engine.Check(nodes.Single()==updated&&!saved.InUse&&saved.Password!=original&&
+                saved.Password==updated.Instances()[index].Password,"重置后未保存新档案");
+        }
+    }finally{prefs=oldPrefs;nodes=oldNodes;}
+ }
  internal bool DemoPollingTest(){
     // Even a regression cannot log in with this invalid fixture.
     nodes.Add(new Machine{Name="offline",Host="invalid"});
