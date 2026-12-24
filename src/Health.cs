@@ -186,6 +186,10 @@ public partial class Shell {
                 if(row.Startup!="")left.Children.Add(Pad(T(row.Startup,12,Muted),0,3));
                 var state=T(row.Status,13,row.Running?Green:row.Failed?"#D97706":Muted,true);
                 FrameworkElement content=Cols(new[]{2d,1},Pad(left,0,0,10),state);
+                if(row.Group=="unit"&&row.Name=="jp-hy2.service"){
+                    bool known=m.Imports.Any(x=>x.Kind=="hy2");
+                    left.Children.Add(Pad(Lite(known?"查看已导入 HY2":"导入已有 HY2",()=>ImportPage(m,"jp")),0,6));
+                }
                 if(row.Service)content=Split(content,Btn(marked?"已关注":"关注",()=>{
                     var old=m.Watched;
                     m.Watched=new List<string>(old);

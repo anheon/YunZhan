@@ -62,6 +62,7 @@ public partial class Shell {
     FrameworkElement ImportActions(Machine m,bool standalone){
         bool any=m.Imports.Count>0;
         return Actions(Lite(any?"导入与管理已有节点（"+m.Imports.Count+"）":"导入已有节点",()=>ImportPage(m),"down"),
+            m.Clients().Any()?Btn("更新整机订阅",()=>SyncServer(m)):null,
             standalone&&any?Lite("导出配置",()=>Profiles(m),"down"):null,
             standalone&&any?Lite("网络测速",()=>Bench(m),"speed"):null);
     }
@@ -69,7 +70,7 @@ public partial class Shell {
     static readonly string[] importSources={"粘贴客户端分享链接","Hysteria 2  ·  /etc/hysteria/config.yaml","Hysteria 2  ·  /etc/hysteria/config.yml",
         "Hysteria 2  ·  /etc/hysteria/config.json","sing-box  ·  /etc/sing-box/config.json","jp-hy2  ·  /opt/jp-hy2/config.json",
         "云栈 HY2  ·  /opt/yunzhan-hy2/config.json","云栈 AnyTLS  ·  /opt/yunzhan-anytls/config.json","云栈 VLESS  ·  /opt/yunzhan-vless/config.json"};
-    internal void ImportPage(Machine m){
+    internal void ImportPage(Machine m,string prefer=null){
         Page("我的服务器","导入已有节点","只保存客户端连接信息。不会接管、停止或重装服务。");
         Add(Actions(Lite("返回管理",()=>Hub(m)),Lite("使用说明",()=>OpenGuide("导入已有节点"),"guide")));
         ServiceList list;
@@ -95,7 +96,9 @@ public partial class Shell {
             paste.Visibility=i==0?Visibility.Visible:Visibility.Collapsed;remote.Visibility=i==0?Visibility.Collapsed:Visibility.Visible;
             protocol.IsEnabled=i==4||i==5;protocol.SelectedIndex=i==7?1:i==8?2:0;
         };
-        if(found.IndexOf("yunzhan-hy2",StringComparison.OrdinalIgnoreCase)>=0)source.SelectedIndex=6;
+        if(prefer!=null&&Array.IndexOf(importKeys,prefer)>0)source.SelectedIndex=Array.IndexOf(importKeys,prefer);
+        else if(found.IndexOf("jp-hy2",StringComparison.OrdinalIgnoreCase)>=0&&!m.Imports.Any(n=>n.Kind=="hy2"))source.SelectedIndex=5;
+        else if(found.IndexOf("yunzhan-hy2",StringComparison.OrdinalIgnoreCase)>=0)source.SelectedIndex=6;
         else if(found.IndexOf("yunzhan-anytls",StringComparison.OrdinalIgnoreCase)>=0)source.SelectedIndex=7;
         else if(found.IndexOf("yunzhan-vless",StringComparison.OrdinalIgnoreCase)>=0)source.SelectedIndex=8;
         else if(found.IndexOf("hysteria",StringComparison.OrdinalIgnoreCase)>=0)source.SelectedIndex=1;

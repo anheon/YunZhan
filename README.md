@@ -2,7 +2,7 @@
 
 **在一个 Windows 窗口里管理自己的 Debian VPS，比较从本机到节点的网络表现，并导出 Mihomo 配置。**
 
-v2.4.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
+v2.5.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
 
 ![云栈首页](docs/preview.png)
 
@@ -37,6 +37,8 @@ v2.4.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验�
 ## 已有节点与手机扫码
 
 在服务器管理页选择「导入已有节点」，按需选择一个服务配置或粘贴同一服务器的分享链接。请核对脱敏预览，建议先用可信的 Mihomo 验证出口，再保存。此功能不会接管服务。
+
+**一台服务器一份本地订阅。** 点击「更新整机订阅」可将同一档案的可用节点和已导入节点放到同一个选择组。首次将生成的 YAML 作为本地配置导入 Clash Verge Rev。以后在云栈确认更新，再在 Clash 重新载入原配置即可。普通导出仍可单独选择节点。
 
 在「导出配置」只勾选一个 HY2、AnyTLS 或 VLESS Reality 节点，选择「显示二维码」，用手机上的 FlClash 扫码。也可复制分享链接。二维码和链接都含凭据。不要上传截图。WireGuard 请使用 YAML 文件。
 

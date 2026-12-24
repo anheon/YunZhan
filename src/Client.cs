@@ -71,6 +71,10 @@ public partial class Shell {
     }
     public void Profiles(Machine root,Machine only=null){
         Page("我的服务器","导出配置","Mihomo 本地订阅 · 国内直连，海外通过选择组切换");
+        if(root!=null&&root.Clients().Any()){
+            Add(Card(Split(Heading("整机订阅","合并本机全部可用节点，含已导入节点。下方勾选仅用于单独导出和分享。"),
+                Btn("更新整机订阅",()=>SyncServer(root)))),10);
+        }
         var selected=NodeList(root,only);if(selected.Count==0)return;
         var preview=T("",13,Muted);
         Action refresh=delegate{
