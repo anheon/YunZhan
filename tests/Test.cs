@@ -867,7 +867,45 @@ public class Test {
     var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(image));
     using(var f=File.Create(Path.Combine(root,s+".png")))enc.Save(f);
  }
+ static void TestSubscription(){
+    var m=Machine.New();m.Name="Test";m.Host="1.1.1.1";
+    MustFail(()=>Engine.LocalProfile(m,null));
+    var h=new ClientNode{Kind="hy2",Port=39184,Sni="yunzhan.invalid",Secret="test-only",Pin=new string('a',64)};
+    m.Imports.Add(h);
+    var original=Engine.LocalProfile(m,null);
+    Req(original.Contains("YZ-HY2")&&!original.Contains("YZ-AnyTLS"));
+    var a=m.Instances().Single(n=>n.Kind=="anytls");a.State="已部署";a.Pin=new string('b',64);
+    var prior=original.Replace("sni: 'yunzhan.invalid'","sni: 'old.example'").Replace("rules:\n","rules:\n  - DOMAIN,test.example,DIRECT\n");
+    var next=Engine.LocalProfile(m,prior);
+    Req(next.Contains("proxies: [YZ-HY2, YZ-AnyTLS]")&&next.Contains("sni: 'old.example'")&&
+        next.Contains("test.example,DIRECT")&&!next.Contains("wireguard")&&Engine.LocalProfile(m,next)==next);
+    MustFail(()=>Engine.LocalProfile(m,prior.Replace(m.Id,Guid.NewGuid().ToString("N"))));
+    MustFail(()=>Engine.LocalProfile(m,prior.Replace("# YunZhan nodes end","")));
+    MustFail(()=>Engine.LocalProfile(m,prior.Replace("proxy-groups:","rules:\nproxy-groups:")));
+    a.Pending=true;Req(!Engine.LocalProfile(m,next).Contains("YZ-AnyTLS"));a.Pending=false;
+    a.Missing=true;Req(!Engine.LocalProfile(m,next).Contains("YZ-AnyTLS"));a.Missing=false;
+    var folder=Path.Combine(root,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
+    var old=Engine.Home;
+    try{
+        Engine.Home=folder;
+        var source=Engine.LocalTarget(m,folder);
+        Engine.SaveLocal(source,null,prior);
+        var local=Path.Combine(folder,"Lexample.yaml");File.Copy(source,local);
+        File.Copy(source,Path.Combine(folder,"Rremote.yaml"));
+        Req(Engine.LocalTarget(m,folder)==local);
+        var before=File.ReadAllBytes(local);
+        Engine.SaveLocal(local,before,next);
+        Req(File.ReadAllText(local)==next&&File.ReadAllText(source)==prior);
+        var backup=File.ReadAllBytes(Path.Combine(folder,"subscriptions","Lexample.yaml.previous.dpapi"));
+        Req(System.Security.Cryptography.ProtectedData.Unprotect(backup,null,System.Security.Cryptography.DataProtectionScope.CurrentUser).SequenceEqual(before));
+        MustFail(()=>Engine.SaveLocal(local,before,prior));
+        File.Copy(local,Path.Combine(folder,"Lsecond.yaml"));
+        MustFail(()=>Engine.LocalTarget(m,folder));
+    }finally{Engine.Home=old;}
+    Console.WriteLine("Per-server profile, import, local update, encrypted backup and conflicts OK");
+ }
  static void TestImports(){
+    TestSubscription();
     var host=Machine.New();host.Host="1.1.1.1";host.Name="测试服务器";
     host.ImportAccount="one";host.ImportSource="sing";string result=null;
     using(var b=new Engine.Batch(()=>Fake("batchNode")))b.Run(host,"import-node",x=>result=x,null);

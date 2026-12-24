@@ -144,6 +144,7 @@ public partial class Shell {
             }),Lite("编辑档案",()=>Edit(m))));
         if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
         Add(ImportActions(m,true),10);
+        ImportedRows(m);
         var metrics=V();Add(metrics,14);
         paint=delegate{
             metrics.Children.Clear();
@@ -154,6 +155,13 @@ public partial class Shell {
         Add(Card(Split(Pad(Heading("部署协议（可选）","手动选择协议并通过预检后，仍需确认才会安装。"),0,0,12),
             Lite("选择协议",()=>Deploy(m),"plus"))),12);
         Add(Btn("移除档案",()=>Forget(m),White,Muted),14);
+    }
+    void ImportedRows(Machine m){
+        foreach(var item in m.Imports){
+            var n=item.AsClient(m);
+            Add(Card(Split(Heading(n.Label+"   "+n.Net+" "+n.Port,"已导入 · 可测速和加入整机订阅，远端服务保持独立"),
+                Actions(Lite("测速",()=>Bench(m,n)),Lite("分享",()=>ShowCode(n)))),White,14),8);
+        }
     }
     public void Hub(Machine m){
         Page("我的服务器",m.Name,m.Host+"   ·   SSH "+m.Ssh+"   "+m.OS);
@@ -171,8 +179,10 @@ public partial class Shell {
             Lite("导出配置",()=>Profiles(m),"down"),Lite("监控与记录",()=>Monitor(m),"pulse")));
         if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
         Add(ImportActions(m,false),8);
+        ImportedRows(m);
         Add(Split(T("协议管理",18,Ink,true),list.Any(x=>x.InUse)?(UIElement)Btn("全部检查",()=>RunGroup(m,list.Where(n=>n.InUse).ToList(),"check"),Gray,Blue,34,"check"):T("选择协议开始部署",13,Muted)),14);
         foreach(var n in list){
+            if(!n.InUse&&m.Imports.Any(x=>x.Kind==n.Kind))continue;
             string hint=n.Ready?"已部署":n.Pending?"待确认":n.InUse?n.State:n.Eligible?"可部署":n.State=="已卸载"?"未部署":"未核实";
             string meta=n.Net+"  /  "+n.Port+"    "+(n.InUse?n.AccessLabel:"");
             var row=Cols(new[]{1.25,1,1.15},V(T(n.Label,16,Ink,true),Pad(T(meta,12,Muted),0,6)),Chip(hint,n.Ready),
