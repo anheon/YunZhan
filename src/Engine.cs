@@ -18,11 +18,22 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("2.2.1.0")]
-[assembly:AssemblyFileVersion("2.2.1.0")]
+[assembly:AssemblyVersion("2.2.3.0")]
+[assembly:AssemblyFileVersion("2.2.3.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
+ // The last read-only observation conveys no ownership or install permission.
+ public string Inventory="";
+ internal string InventoryText {get{
+    switch(Inventory){
+        case "hy2":return "检测到 HY2 / Hysteria 服务或残留，已保留原状。";
+        case "present":return "发现已有服务、配置或防火墙规则，已保留原状。";
+        case "clear":return "未发现已知服务冲突。部署前仍会重新检查。";
+        case "unknown":return "部分服务信息无法读取，仍可监控主机。";
+        default:return "尚未检查已有服务。";
+    }
+ }}
  public int Ssh=22,Port=39184;
  public bool Eligible,Demo,Legacy;
  public bool Pending,Lightsail,DynamicIp;
@@ -185,7 +196,7 @@ rules:
  }
  static string Request(Machine m,string op){
    Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats","inspect"}.Contains(op),"未知操作。");
-   if(op=="inspect")return new JavaScriptSerializer().Serialize(new {act=op,kind=m.Kind});
+   if(op=="inspect"||op=="stats")return new JavaScriptSerializer().Serialize(new {act=op,kind=m.Kind});
    string proof;
    using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
    var data=new {kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=RequestedAccess(m,op)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0,
@@ -246,10 +257,10 @@ rules:
     Check(File.Exists(ssh),"请在 Windows 可选功能中安装 OpenSSH 客户端。");
     Directory.CreateDirectory(Home);
     string identity=sessionPath??m.KeyFile;
-    Check(m.InlineKey==""||sessionPath!=null,"未能载入手动输入的 SSH 私钥。");
+    Check(m.InlineKey==""||sessionPath!=null,"未能载入旧版档案中的 SSH 私钥。");
     string key="";
     if(m.LoginMode=="key"){
-        Check(!String.IsNullOrEmpty(identity)&&File.Exists(identity),"SSH 私钥缺失，请编辑档案并重新选择文件或输入私钥。");
+        Check(!String.IsNullOrEmpty(identity)&&File.Exists(identity),"SSH 私钥缺失，请编辑档案并重新选择私钥文件。");
         key=" -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -i \""+identity+"\"";
     }else if(m.LoginMode=="password"){
         Check(!silent,"账号密码登录需手动刷新监控。");
@@ -288,7 +299,7 @@ rules:
     if(s.Contains("load key")&&s.Contains("invalid format"))return "私钥格式无效，请选择 OpenSSH 支持的私钥文件。";
     if(s.Contains("permission denied")){
         if(privateKey)return "SSH 登录失败，请在「编辑档案」中核对登录账号和私钥，并检查私钥口令与服务器授权公钥。";
-        if(s.Contains("(publickey)"))return "SSH 登录失败，服务器要求公钥认证，请在「编辑档案」中选择 SSH 密钥登录并提供对应私钥。";
+        if(s.Contains("(publickey)"))return "SSH 登录失败，当前账号和端口仅返回公钥认证。请核对账号和端口，选择「SSH 密钥登录」及命令中 -i 后的私钥文件。";
         return "SSH 登录失败，请核对账号和密码，并确认服务器允许密码登录。";
     }
     if(s.Contains("connection refused"))return "SSH 连接被拒绝，请核对 SSH 端口和服务状态。";
@@ -350,8 +361,8 @@ rules:
     int code=status();
     Check(error==null&&code==0,error??("登录或远程步骤未完成。请核对 SSH 指纹、端口、Python 3 和"+(m.Lightsail?" admin 免密 sudo 权限。":" root 权限。")));
     if(op=="inspect"){
-        Check(result=="inventory"&&value=="clear"&&pub==null&&!access.HasValue&&!legacy,"未收到完整的服务检查结果，已停止。");
-        m.OS=os;m.Capacity=capacity;
+        Check(result=="inventory"&&new[]{"clear","hy2","present","unknown"}.Contains(value)&&pub==null&&!access.HasValue&&!legacy,"未收到完整的服务检查结果，已停止。");
+        m.Inventory=value;m.Eligible=false;m.OS=os;m.Capacity=capacity;
         return;
     }
     bool reportsMode=result=="ready"||result=="attention"||result=="stopped";
@@ -437,6 +448,20 @@ rules:
         throw new IOException();
     }
     bool complete;
+    internal Sample ReadHost(Machine m,bool inventory,CancellationToken cancel){
+        if(inventory)Run(m,"inspect",x=>{},null,cancel:cancel);
+        // Keep the authenticated connection for the first monitoring sample.
+        // A missing sample cannot invalidate a successful inventory response.
+        var lines=new List<string>();
+        try{
+            Run(m,"stats",lines.Add,null,cancel:cancel);
+            return Sample.Parse(lines);
+        }catch(Exception ex){
+            if(!inventory||!(ex is InvalidOperationException||ex is FormatException||
+                                      ex is OverflowException||ex is ArgumentException))throw;
+            return null;
+        }
+    }
     public void Run(Machine m,string op,Action<string> report,Action beforeChange,Func<string,bool> confirmRecovery=null,CancellationToken cancel=default(CancellationToken)){
         if(op=="check")m.BeginCheck();
         Check(!closed,"本次连接已结束，请重新检查。");

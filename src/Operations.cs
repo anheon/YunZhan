@@ -25,7 +25,7 @@ public partial class Shell {
         string[] intro={"Hysteria 2 · UDP","用户态隧道 · UDP","REALITY + Vision · TCP","连接复用 · TCP"};
         var domain=Field(root.Demo?"example.org":root.Instances().First(n=>n.Kind=="vless").Domain,253);
         foreach(var n in available){
-            var c=Option(n.Label,n==(only??available[0]));selected[n]=c;
+            var c=Option(n.Label,n==only);selected[n]=c;
             var port=Field(n.Port.ToString(),5);port.Width=95;ports[n]=port;
             var block=V(Cols(new[]{1.1,2.3,1.2},c,T(intro[Array.IndexOf(Machine.Kinds,n.Kind)],13,Muted),H(T("端口  ",13,Muted),port)));
             if(n.Kind=="vless"){

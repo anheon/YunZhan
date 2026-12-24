@@ -34,7 +34,7 @@ public static partial class Engine {
     // Inspect and repair using the same open file handle. No path-based ACL
     // writes, no ownership changes, and never change a linked or shared file.
     internal static bool CheckKeyFile(string path,Func<string,bool> confirm=null){
-        Check(!String.IsNullOrWhiteSpace(path),"密钥登录必须选择私钥文件或手动输入私钥。");
+        Check(!String.IsNullOrWhiteSpace(path),"密钥登录必须选择私钥文件。");
         Check(System.Text.RegularExpressions.Regex.IsMatch(path,@"\A[A-Za-z]:\\[^:]+\z")&&
               !path.EndsWith(".pub",StringComparison.OrdinalIgnoreCase),"请选择本机 SSH 私钥文件，不能使用公钥。");
         path=Path.GetFullPath(path);
