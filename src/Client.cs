@@ -29,7 +29,7 @@ public partial class Shell {
             }
             if(choices.Children.Count>0)Add(Card(V(T(m.Name,15,Ink,true),Pad(choices,0,7)),White,16),10);
         }
-        if(available.Count==0)Add(Card(V(Heading("还没有可用节点","请核对已部署的节点，或在服务器管理页选择「导入已有节点」。"),
+        if(available.Count==0)Add(Card(V(Heading("还没有可用节点","请核对已部署的节点，或对兼容的现有服务选择「完全监管」。"),
             Pad(Actions(Lite("我的服务器",Servers),Lite("使用说明",Help,"guide")),0,10))),14);
         return available;
     }
@@ -103,7 +103,7 @@ public partial class Shell {
         };
         Add(Actions(Btn("导出所选配置",()=>save(false)),Lite("分别导出",()=>save(true)),Lite("如何导入",()=>OpenGuide("导出配置"),"guide")),14);
         Add(Actions(Lite("显示二维码",()=>ShowCode(SingleClient(selected))),Lite("复制分享链接",()=>CopyLink(SingleClient(selected)))),8);
-        Add(T("分享时只勾选一个节点。二维码和链接都含凭据，请勿发给他人。WireGuard 请导出 YAML。",13,Muted),6);
+        Add(T("分享时只勾选一个节点。二维码和链接都含凭据，请勿发给他人。WireGuard 和 Shadowsocks 请导出 YAML。",13,Muted),6);
         var versions=history.Recent<string>("version",root==null?null:root.Id,10);
         if(versions.Count>0)Add(Card(Heading("导出记录",String.Join("\n",versions))),12);
         Add(Lite("返回",()=>{if(root==null)Home();else Hub(root);}),12);

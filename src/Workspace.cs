@@ -109,8 +109,9 @@ public partial class Shell {
         var s=history.Last(m.Id);
         var title=V(T(m.Name,17,Ink,true),Pad(T((m.Group==""?"":m.Group+"  /  ")+m.Host+"   "+m.OS,12,Muted),0,5));
         var tags=new WrapPanel();
-        if(!m.Instances(false).Any(x=>x.InUse))tags.Children.Add(Pad(Chip("仅监控",true),0,5,6));
-        else foreach(var n in m.Instances())tags.Children.Add(Pad(Chip(n.Label+" · "+(n.Ready?"正常":n.InUse?n.State:n.State=="已卸载"?"未部署":"未核实"),n.Ready),0,5,6));
+        foreach(var b in m.Bindings)tags.Children.Add(Pad(Chip(b.Node.AsClient(m).Label+" · 完全监管",b.Running),0,5,6));
+        if(!m.Instances(false).Any(x=>x.InUse)&&m.Bindings.Count==0)tags.Children.Add(Pad(Chip("仅监控",true),0,5,6));
+        else foreach(var n in m.Instances().Where(n=>n.InUse))tags.Children.Add(Pad(Chip(n.Label+" · "+(n.MonitorMode?"仅监控":n.Ready?"正常":n.InUse?n.State:n.State=="已卸载"?"未部署":"未核实"),n.Ready),0,5,6));
         var info=V(Split(Cols(new[]{1d,9},Tile("server"),Pad(title,8)),Lite("管理",()=>Hub(m),"arrow")),Pad(tags,0,10));
         if(s!=null)info.Children.Add(Pad(T("处理器  "+s.Cpu+"%      内存  "+s.Mem+"%      磁盘  "+s.Disk+"%      本月  "+SizeOf(history.Total(m.Id,true)),13,Ink),0,12));
         info.Children.Add(Pad(T(Warning(m,s),12,Muted),0,9));
@@ -129,70 +130,45 @@ public partial class Shell {
         Add(rows);
         if(nodes.Count==0)Add(T("尚未添加服务器。添加后即可查看监控。",14,Muted),18);
     }
-    void MonitorOnly(Machine m){
-        watching=m;nextPoll=pollClock.ElapsedMilliseconds+5000;
-        Add(Actions(Btn("立即刷新",()=>RefreshHost(m,paint),Blue,White,40,"pulse"),Lite("监控与记录",()=>Monitor(m)),
-            Lite("检查已有服务",async ()=>{
-                var copy=m.DeepCopy();
-                try{
-                    var sample=await Inspect(copy,true);
-                    var next=nodes.Select(x=>x==m?copy:x).ToList();
-                    Engine.Save(Engine.StorePath,next);nodes=next;
-                    StoreReading(copy,sample);Hub(copy);
-                }catch(OperationCanceledException){subtitle.Text="已取消服务检查。";}
-                 catch(Exception ex){Error(ex);}
-            }),Lite("编辑档案",()=>Edit(m))));
-        if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
-        Add(ImportActions(m,true),10);
-        ImportedRows(m);
-        var metrics=V();Add(metrics,14);
-        paint=delegate{
-            metrics.Children.Clear();
-            metrics.Children.Add(Overview(m,history.Last(m.Id)));
-            metrics.Children.Add(Pad(ServiceSummary(m),0,12));
-        };
-        paint();
-        Add(Card(Split(Pad(Heading("部署协议（可选）","手动选择协议并通过预检后，仍需确认才会安装。"),0,0,12),
-            Lite("选择协议",()=>Deploy(m),"plus"))),12);
-        Add(Btn("移除档案",()=>Forget(m),White,Muted),14);
-    }
-    void ImportedRows(Machine m){
-        foreach(var item in m.Imports){
-            var n=item.AsClient(m);
-            Add(Card(Split(Heading(n.Label+"   "+n.Net+" "+n.Port,"已导入 · 可测速和加入整机订阅，远端服务保持独立"),
-                Actions(Lite("测速",()=>Bench(m,n)),Lite("分享",()=>ShowCode(n)))),White,14),8);
-        }
-    }
     public void Hub(Machine m){
         Page("我的服务器",m.Name,m.Host+"   ·   SSH "+m.Ssh+"   "+m.OS);
-        if(!m.Instances(false).Any(n=>n.InUse)){MonitorOnly(m);return;}
-        var list=m.Instances();
+        var managed=m.Instances().Where(n=>n.InUse).ToList();
+        bool any=m.Clients().Any();
         watching=m;nextPoll=pollClock.ElapsedMilliseconds+5000;
         var summary=V();Add(summary);
+        if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
+        Add(Actions(Btn("重新扫描",()=>RefreshHost(m,paint),Blue,White,40,"pulse"),
+            Lite("添加服务",()=>Deploy(m),"plus"),Lite("监控与记录",()=>Monitor(m),"pulse"),
+            Lite("编辑档案",()=>Edit(m)),Lite("高级设置",()=>Advanced(m))),12);
+        Add(Split(T("代理服务",18,Ink,true),managed.Any(n=>!n.MonitorMode)?
+            (UIElement)Lite("批量管理云栈部署",()=>Batch(m)):T("扫描只读，完全监管需单独确认",12,Muted)),16);
+        BoundRows(m);
+        foreach(var n in managed){
+            if(n.MonitorMode){
+                Add(Card(Split(Heading(n.Label+" · 仅监控",n.Net+" "+n.Port),Lite("完全监管",()=>NativeMode(m,n))),White,14),9);
+                continue;
+            }
+            string mode=n.Legacy?"仅监控":"完全监管";
+            string hint=n.Ready?"已部署":n.Pending?"待确认":n.State;
+            string detail=n.Net+" "+n.Port+"    "+hint+"    "+n.AccessLabel+(n.Speed==""?"":"    "+n.Speed);
+            Add(Card(Split(Heading(n.Label+"   ·   "+mode,detail),Actions(n.Ready?Lite("测速",()=>Bench(m,n)):null,
+                Btn("管理",()=>Manage(m,n)))),White,14),8);
+        }
+        var detected=V();Add(detected);
         paint=delegate{
             summary.Children.Clear();
             summary.Children.Add(Overview(m,history.Last(m.Id)));
-            summary.Children.Add(Pad(ServiceSummary(m),0,10,0,8));
+            summary.Children.Add(Pad(ServiceSummary(m),0,10));
+            detected.Children.Clear();
+            RenderDiscovery(m,detected);
+            if(detected.Children.Count==0&&managed.Count==0&&m.Bindings.Count==0)
+                detected.Children.Add(Pad(T("暂未识别到兼容服务，可重新扫描或查看系统服务清单。",13,Muted),0,10));
         };
         paint();
-        Add(Actions(list.Any(x=>!x.InUse)?Btn("部署协议",()=>Deploy(m),Blue,White,40,"plus"):Btn("批量管理",()=>Batch(m),Blue,White,40,"box"),Lite("网络测速",()=>Bench(m),"speed"),
-            Lite("导出配置",()=>Profiles(m),"down"),Lite("监控与记录",()=>Monitor(m),"pulse")));
-        if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
-        Add(ImportActions(m,false),8);
-        ImportedRows(m);
-        Add(Split(T("协议管理",18,Ink,true),list.Any(x=>x.InUse)?(UIElement)Btn("全部检查",()=>RunGroup(m,list.Where(n=>n.InUse).ToList(),"check"),Gray,Blue,34,"check"):T("选择协议开始部署",13,Muted)),14);
-        foreach(var n in list){
-            if(!n.InUse&&m.Imports.Any(x=>x.Kind==n.Kind))continue;
-            string hint=n.Ready?"已部署":n.Pending?"待确认":n.InUse?n.State:n.Eligible?"可部署":n.State=="已卸载"?"未部署":"未核实";
-            string meta=n.Net+"  /  "+n.Port+"    "+(n.InUse?n.AccessLabel:"");
-            var row=Cols(new[]{1.25,1,1.15},V(T(n.Label,16,Ink,true),Pad(T(meta,12,Muted),0,6)),Chip(hint,n.Ready),
-                V(T(n.Speed==""?"未测速":n.Speed,14,Ink,true),Pad(T(n.Last==""?"暂无记录":n.Last,11,Muted),0,4)));
-            Add(Card(Split(row,Actions(n.Ready?Lite("测速",()=>Bench(m,n)):null,
-                !n.InUse?Lite("部署",()=>Deploy(m,n)):Btn("管理",()=>Manage(m,n),Blue,White,38))),White,16),9);
-        }
-        Add(Actions(list.Any(x=>x.InUse)&&list.Any(x=>!x.InUse)?Lite("批量管理",()=>Batch(m)):null,
-             Lite("编辑档案",()=>Edit(m))),13);
-        Add(T("状态为上次核对结果。网络切换或恢复备份后，请重新检查。",12,Muted),6);
+        if(any)Add(Card(Split(Heading("整机订阅","可用节点 "+m.Clients().Count()+" 个   ·   "+(m.AutoSync?"自动同步已开启":"手动同步")),
+            Actions(Lite("测速",()=>Bench(m)),Lite("导出配置",()=>Profiles(m)),Btn("更新整机订阅",()=>SyncServer(m)))),White,14),14);
+        if(managed.Count==0&&m.Bindings.Count==0)Add(Lite("移除档案",()=>Forget(m)),14);
+        Add(T("节点状态为上次核对结果。网络切换或恢复备份后，请重新检查。",12,Muted),10);
     }
     void Forget(Machine m){
         if(!Ask("移除档案","仅删除本机记录，保留历史与备份。"))return;

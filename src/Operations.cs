@@ -18,8 +18,8 @@ public partial class Shell {
     static string Mode(bool wide){return wide?"动态 IP · 允许任意 IPv4 来源":"固定 IP · 仅允许当前 SSH 来源";}
     public void Deploy(Machine root,Machine only=null){
         Page("我的服务器","部署协议",root.Name+"    /    可与其他协议共存。检查通过并确认后才安装。");
-        var available=root.Instances().Where(x=>!x.InUse).ToList();
-        if(available.Count==0){Add(Card(Heading("没有待部署协议","已有节点可以在协议管理中检查、修复或卸载。")));Add(Lite("返回管理",()=>Hub(root)),15);return;}
+        var available=root.Instances().Where(x=>!x.InUse&&!root.Bindings.Any(b=>b.Node.Kind==x.Kind)&&!root.Imports.Any(i=>i.Kind==x.Kind)).ToList();
+        if(available.Count==0){Add(Card(Heading("没有待部署协议","可在服务列表管理现有节点。")));Add(Lite("返回管理",()=>Hub(root)),15);return;}
         var selected=new Dictionary<Machine,CheckBox>();var ports=new Dictionary<Machine,TextBox>();
         Add(Split(T("选择一项或多项",17,Ink,true),Lite("全选",()=>{foreach(var c in selected.Values)c.IsChecked=true;})));
         string[] intro={"Hysteria 2 · UDP","用户态隧道 · UDP","REALITY + Vision · TCP","连接复用 · TCP"};
@@ -44,6 +44,7 @@ public partial class Shell {
             var used=new HashSet<int>(root.Instances().Where(x=>x.InUse).Select(x=>x.Port)){root.Ssh};
             Engine.Check(!chosen.Any(n=>root.Imports.Any(x=>x.Kind==n.Kind)),"已有该协议的导入节点，请先核对已有服务，避免重复部署。");
             foreach(var imported in root.Imports)used.Add(imported.Port);
+            foreach(var b in root.Bindings)used.Add(b.Node.Port);
             var values=new Dictionary<Machine,int>();
             foreach(var n in chosen){
                 int p;Engine.Check(int.TryParse(ports[n].Text,out p)&&p>=1024&&p<=65535&&used.Add(p),"请为每个协议选择独立的 1024–65535 端口，避开 SSH。");
@@ -57,7 +58,7 @@ public partial class Shell {
     void Batch(Machine root){
         Page("我的服务器","批量管理",root.Name+" · 按所选顺序逐一操作");
         var selection=new Dictionary<Machine,CheckBox>();
-        foreach(var n in root.Instances().Where(x=>x.InUse)){
+        foreach(var n in root.Instances().Where(x=>x.InUse&&!x.MonitorMode)){
             var c=Option(n.Label+"    "+n.Net+" "+n.Port+"    "+n.State,true);
             selection[n]=c;Add(Card(c,White,14),9);
         }
@@ -84,6 +85,7 @@ public partial class Shell {
         Add(Card(V(Split(Heading(n.State,"上次操作   "+(n.Last==""?"暂无记录":n.Last)),Chip(n.AccessLabel)),
             Pad(Actions(Btn("检查连接",()=>run("check")),n.Ready?Lite("单独测速",()=>Bench(root,n)):null,
             n.Ready?Lite("导出配置",()=>Profiles(root,n)):null),0,14))));
+        if(n.HasProfile&&!n.Legacy)Add(Lite("解除监管",()=>NativeMode(root,n)),10);
         if(n.CanReset){
             Add(Card(V(Heading("远端未发现服务","确认主机地址无误后，可以只重置这一个协议。"),
                 Pad(Lite("备份并重置",()=>{
@@ -94,6 +96,17 @@ public partial class Shell {
                 }),0,14))),12);
         }else if(!n.Legacy&&n.HasProfile){
             var wide=Option("动态 IP 模式",n.RepairDynamic);
+            if(n.Kind!="wg"&&n.AccessKnown&&n.NextPort==0){
+                var endpoint=Field(n.Port.ToString(),5);
+                var rotate=Option("重置连接凭据，旧凭据失效",false);
+                Add(Card(V(Labeled("监听端口",endpoint),Pad(rotate,0,8),Pad(Lite("应用端口及凭据",()=>{
+                    int p;Engine.Check(int.TryParse(endpoint.Text,out p)&&p>=1024&&p<=65535&&p!=root.Ssh,"请核对端口。");
+                    Engine.Check(!root.Instances().Any(x=>x!=n&&x.InUse&&x.Port==p)&&!root.Bindings.Any(x=>x.Node.Port==p)&&!root.Imports.Any(x=>x.Port==p),"目标端口已有节点。");
+                    Engine.Check(p!=n.Port||rotate.IsChecked==true,"没有需要保存的改动。");
+                    RunGroup(root,new List<Machine>{n},"repair",n.DynamicIp,p,rotate.IsChecked==true);
+                }),0,8))),10);
+            }
+            if(n.NextPort!=0)Add(Tip("上次更改结果待核对，请先检查连接。"),10);
             if(!n.AccessKnown)Add(Tip("当前访问模式未确认。修复默认仅允许当前 SSH 来源。如需动态 IP，请手动勾选。"),12);
             Add(Card(V(Heading("维护","启停只影响当前服务，停止后重启主机仍可能自动启动。"),
                 Pad(Actions(Lite("启动",()=>run("start")),Lite("停止",()=>run("stop")),Lite("重启",()=>run("restart")),
@@ -135,13 +148,16 @@ public partial class Shell {
         n.Note=(n.Note+"\n"+line).Trim();
         if(n.Note.Length>3000)n.Note=n.Note.Substring(n.Note.Length-3000);
     }
-    internal async void RunGroup(Machine root,List<Machine> list,string op,bool? wide=null){
+    internal async void RunGroup(Machine root,List<Machine> list,string op,bool? wide=null,int port=0,bool rotate=false){
         if(busy)return;
+        if(list.Any(n=>n.MonitorMode)){MessageBox.Show("请先恢复完全监管。","云栈");return;}
         if(list.Count==0){MessageBox.Show("暂无所选协议，请先选择或部署。","云栈");return;}
         if(op!="check"&&op!="install"&&list.Any(n=>n.Legacy||n.Missing||n.Pending)){
             MessageBox.Show("请先检查未确认的节点，旧节点仅支持只读操作。","云栈");return;
         }
-        if(op!="check"&&op!="install"&&!Ask("确认"+verbs[op],ConfirmText(root,list,op,wide)))return;
+        if(op!="check"&&list.Any(n=>n.NextPort!=0)){MessageBox.Show("请先检查上次更改结果。","云栈");return;}
+        if(op!="check"&&op!="install"&&!Ask("确认"+verbs[op],ConfirmText(root,list,op,wide)+
+            (port==0?"":"\n目标端口 "+port+(rotate?"，重置连接凭据":"，保留凭据")+"。请核对云防火墙。")))return;
         Page("我的服务器",verbs[op]+"协议",root.Name+"    /    首次连接请核对 SSH 主机指纹");
         var bar=new ProgressBar{Minimum=0,Maximum=list.Count,Height=6,Foreground=B(Blue)};
         var logs=V();var failed=new List<Machine>();
@@ -149,6 +165,11 @@ public partial class Shell {
         var batch=new Engine.Batch();
         try{
             if(op!="check")Engine.Snapshot(nodes);
+            if(port!=0){
+                var target=list.Single();
+                target.NextPort=port;
+                if(rotate)target.NextPassword=Engine.RandomHex();
+            }
             var cancel=(op=="check"||op=="install")?ReadProgress("正在通过 SSH 只读检查…"):default(System.Threading.CancellationToken);
             var passed=new List<Machine>();
             foreach(var n in list){
@@ -201,6 +222,7 @@ public partial class Shell {
         catch(Exception ex){Add(Tip("已暂停后续操作。"+ex.Message+" 请先备份现有档案。"),12);}
         finally{
             EndRead();batch.Dispose();
+            if(op!="check"&&failed.Count==0)AutoProfile(root);
             Busy(false);
             Add(Actions(Btn("返回管理",()=>Hub(root)),failed.Count>0?Lite("复查失败项",()=>RunGroup(root,failed,"check")):null,
                 root.Instances().Any(n=>n.Ready)?Lite("立即测速",()=>Bench(root)):null,

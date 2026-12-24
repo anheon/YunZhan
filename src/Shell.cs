@@ -136,7 +136,7 @@ public partial class Shell:Window {
    var foot=Pad(V(Pad(Btn("锁定登录",()=>{
        if(busy||polling){subtitle.Text="正在连接，请在本次操作结束后锁定。";return;}
        LockLogins();subtitle.Text="已清除本次运行记住的密码和口令。";
-   },"#263D62","#DEE9FF",34,"key"),0,0,0,15),H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.5.0",10,"#7894BD",true),0,22)),23,10,0,24);
+   },"#263D62","#DEE9FF",34,"key"),0,0,0,15),H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V3.0.0",10,"#7894BD",true),0,22)),23,10,0,24);
    DockPanel.SetDock(foot,Dock.Bottom);sidebar.Children.Add(foot);
    nav=new StackPanel{Margin=M(14,0,14)};sidebar.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
    main=new Border{Background=B(Gray)};Grid.SetColumn(main,1);frame.Children.Add(main);
@@ -231,7 +231,7 @@ public partial class Shell:Window {
     var name=Field(m.Name,42);var address=Field(m.Host,15);var ssh=Field(m.Ssh.ToString(),5);
     var identity=identityEditor=new IdentityEditor(m,existing!=null,path=>Ask("修复 SSH 私钥权限",
         "以下文件允许其他账号访问。\n\n"+path+"\n\n将禁用权限继承，只授予当前 Windows 账号完全控制。其他账号将失去访问权限。文件内容和所在文件夹保持不变。\n\n确认修复并继续？"));
-    if(m.Instances(false).Any(x=>x.InUse)){address.IsReadOnly=true;}
+    if(m.Bindings.Count>0||m.Instances(false).Any(x=>x.InUse)){address.IsReadOnly=true;}
     var aws=new CheckBox{Content="AWS Lightsail Debian（admin 登录，使用免密 sudo）",IsChecked=m.Lightsail,FontSize=14,Foreground=B(Ink)};
     var form=V(Heading("服务器信息","可添加你有权管理的 Debian 12 / 13 公网主机。添加后默认仅监控。"),
        Pad(Cols(new[]{2d,2,1},Pad(Labeled("名称",name),0,0,9),Pad(Labeled("公网 IPv4",address),9,0,9),Pad(Labeled("SSH 端口",ssh),9)),0,18),

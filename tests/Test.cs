@@ -867,7 +867,41 @@ public class Test {
     var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(image));
     using(var f=File.Create(Path.Combine(root,s+".png")))enc.Save(f);
  }
+ static void TestModes(){
+    Req(Shell.DiscoveredKind("jp-hy2.service")=="HY2"&&Shell.DiscoveredKind("wg-quick@wg0.service")=="WireGuard");
+    Req(Shell.DiscoveredKind("yunzhan-anytls.service")=="AnyTLS"&&Shell.DiscoveredKind("ssh.service")=="");
+    var host=Machine.New();host.Host="1.1.1.1";host.Name="演示服务器";
+    var a=host.Instances().Single(x=>x.Kind=="anytls");a.State="已部署";a.Pin=new string('a',64);
+    a.MonitorMode=true;
+    Req(!a.Ready&&!host.Clients().Any());
+    using(var batch=new Engine.Batch(()=>{throw new Exception("should not connect");})){
+        try{batch.Run(a,"restart",x=>{},()=>{});Req(false);}catch(InvalidOperationException ex){Req(ex.Message.Contains("仅监控"));}
+    }
+    a.MonitorMode=false;
+    var node=new ClientNode{Kind="hy2",Port=39184,Secret="test",Pin=new string('a',64),Sni="test.invalid"};
+    host.Imports.Add(node);
+    var reply=new BindingRecord{Source="jp-hy2",Seal=new string('b',64),Backup="/root/yz-jp-hy2-abcdefgh",BackupSeal=new string('b',64),Node=node,Running=true};
+    var blob=Convert.ToBase64String(Encoding.UTF8.GetBytes(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(reply)));
+    host.AdminOperation="restart";host.AdminSource="jp-hy2";
+    MustFail(()=>host.AdminRequest());
+    host.AdminOperation="adopt";Req(host.AdminRequest().Contains("adopt"));
+    var next=host.DeepCopy();next.ApplyBinding(blob);
+    Req(next.Imports.Count==0&&host.Imports.Count==1&&next.Clients().Count()==2);
+    window.TestServicePage(host,"hub");Snap("discovery",1090,810);
+    window.TestServicePage(next,"hub");Snap("supervised",1090,810);
+    window.TestServicePage(next,"manage");Snap("bound",1090,810);
+    window.TestServicePage(next,"advanced");Snap("advanced",925,620);
+    var file=Path.Combine(root,"modes.db");
+    Engine.Save(file,new List<Machine>{next});next=Engine.Read(file).Single();
+    Req(next.Bindings.Count==1&&Engine.LocalProfile(next,null).Contains("YZ-HY2, YZ-AnyTLS"));
+    next.Bindings.Clear();Req(next.Clients().Count()==1);
+    var ss=new ClientNode{Kind="ss",Port=38443,Secret=Convert.ToBase64String(new byte[16])};
+    Req(Engine.Bundle(new[]{ss.AsClient(host)}).Contains("type: ss"));
+    a.NextPort=9999;a.NextPassword=new string('c',64);a.FinishRevision(true);Req(a.Port==9999&&a.Password==new string('c',64)&&a.NextPort==0);
+    Console.WriteLine("Service discovery, monitor-only authorization, adoption and release OK");
+ }
  static void TestSubscription(){
+    TestModes();
     var m=Machine.New();m.Name="Test";m.Host="1.1.1.1";
     MustFail(()=>Engine.LocalProfile(m,null));
     var h=new ClientNode{Kind="hy2",Port=39184,Sni="yunzhan.invalid",Secret="test-only",Pin=new string('a',64)};
@@ -967,15 +1001,15 @@ public class Test {
     var original=ui;
     try{
         var guide=new Shell.GuideView();ui=guide.Root;
-        Req(guide.Selected=="快速上手"&&guide.Matches==16);
+        Req(guide.Selected=="快速上手"&&guide.Matches==17&&guide.Titles.Contains("管理模式"));
         Snap("guide",920,720);Snap("guide-small",665,470);
         foreach(var name in guide.Titles){guide.Select(name);Req(guide.Selected==name);}
         guide.Search.Text="passPHRASE";Req(guide.Matches>=2);
         guide.Search.Text="权限过宽";Req(guide.Matches>=2);
         Snap("guide-search",900,640);
-        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==16);
+        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==17);
         guide.Search.Text="yz_no_such_topic";Req(guide.Selected==null&&guide.Matches==0);
-        guide.Select("添加服务器");Req(guide.Matches==16&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
+        guide.Select("添加服务器");Req(guide.Matches==17&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
         Console.WriteLine("Embedded guide: chapters, search, no results and reset OK");
     }finally{ui=original;}
  }

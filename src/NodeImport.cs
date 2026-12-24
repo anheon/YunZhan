@@ -17,6 +17,10 @@ public sealed class ClientNode {
     internal void Validate(){
         Engine.Check(Regex.IsMatch(Id??"",@"\A[a-f0-9]{32}\z")&&Port>=1&&Port<=65535&&
             Scalar(Secret,256)&&!String.IsNullOrWhiteSpace(Secret)&&Scalar(Obfs,128),"请检查节点端口和认证信息。");
+        if(Kind=="ss"){
+            Engine.Check(Regex.IsMatch(Secret,@"\A[A-Za-z0-9+/]{22}==\z")&&Pin==""&&Obfs==""&&PublicKey==""&&ShortId=="","SS 认证格式无效。");
+            return;
+        }
         Engine.Check(Machine.DomainOK(Sni),"请填写有效的 TLS 服务器名称（SNI）。");
         if(Kind=="vless"){
             Guid uuid;
@@ -55,6 +59,7 @@ public sealed class ClientNode {
     }
     internal static string Link(Machine m){
         var n=FromMachine(m);
+        Engine.Check(n.Kind!="ss","Shadowsocks 请使用 YAML 导出。");
         string query="sni="+Enc(n.Sni);
         if(n.Kind=="hy2"){
             query+="&alpn=h3";
@@ -97,6 +102,7 @@ public sealed class ClientNode {
     static string Quote(string s){return "'"+s.Replace("'","''")+"'";}
     internal string Yaml(){
         Validate();
+        if(Kind=="ss")return "    type: ss\n    cipher: 2022-blake3-aes-128-gcm\n    password: "+Quote(Secret)+"\n";
         if(Kind=="vless")return "    type: vless\n    network: tcp\n    tls: true\n    flow: xtls-rprx-vision\n    client-fingerprint: chrome\n    uuid: '"+Secret+
             "'\n    servername: "+Sni+"\n    reality-opts:\n      public-key: '"+PublicKey+"'\n      short-id: '"+ShortId+"'\n";
         return (Kind=="hy2"?"    type: hysteria2\n    alpn: [h3]\n":"    type: anytls\n    client-fingerprint: chrome\n")+
@@ -110,7 +116,7 @@ public partial class Machine {
     [ScriptIgnore] internal ClientNode External;
     internal string ImportSource,ImportAccount;
     internal IEnumerable<Machine> Clients(){
-        return Instances().Where(x=>x.Ready&&!x.Pending&&!x.Missing).Concat(Imports.Select(n=>n.AsClient(this)));
+        return Instances().Where(x=>x.Ready&&!x.Pending&&!x.Missing).Concat(Imports.Select(n=>n.AsClient(this))).Concat(Bindings.Where(b=>b.Running).Select(b=>b.Node.AsClient(this)));
     }
     internal void ValidateImports(){
         Engine.Check(Imports!=null&&Imports.Count<=32&&Imports.All(n=>n!=null),"导入列表异常或超过 32 项。");

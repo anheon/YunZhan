@@ -18,8 +18,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("2.5.0.0")]
-[assembly:AssemblyFileVersion("2.5.0.0")]
+[assembly:AssemblyVersion("3.0.0.0")]
+[assembly:AssemblyFileVersion("3.0.0.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
@@ -34,7 +34,13 @@ public partial class Machine {
         default:return "尚未检查已有服务。";
     }
  }}
- public int Ssh=22,Port=39184;
+ public int Ssh=22,Port=39184,NextPort;
+ public string NextPassword="";
+ internal void FinishRevision(bool updated){
+    if(NextPort==0)return;
+    if(updated){Port=NextPort;if(NextPassword!="")Password=NextPassword;}
+    NextPort=0;NextPassword="";
+ }
  public bool Eligible,Legacy;
  public bool Pending,Lightsail,DynamicIp;
  [ScriptIgnore] public bool? RequestedDynamic;
@@ -45,7 +51,7 @@ public partial class Machine {
     if(HasProfile)State="需检查";
  }
  public bool HasProfile {get{return Regex.IsMatch(Pin??"",@"\A[0-9a-f]{64}\z");}}
- public bool Ready {get{return State=="已部署"&&HasProfile;}}
+ public bool Ready {get{return State=="已部署"&&HasProfile&&!MonitorMode;}}
  [ScriptIgnore] public bool AccessKnown {get{return !Missing&&!Pending&&(Ready||State=="已停止"&&HasProfile);}}
  [ScriptIgnore] public bool RepairDynamic {get{return AccessKnown&&DynamicIp;}}
  [ScriptIgnore] public string AccessLabel {get{return !AccessKnown?"访问模式未确认":DynamicIp?"动态 IP":"固定 IP";}}
@@ -65,6 +71,8 @@ public static partial class Engine {
  public static void Check(bool ok,string why){if(!ok)throw new InvalidOperationException(why);}
  public static void Validate(Machine m){
    Check(m!=null,"请选择真实档案。");
+   Check((m.NextPort==0&&m.NextPassword=="")||(m.NextPort>=1024&&m.NextPort<=65535&&m.NextPort!=m.Ssh&&
+        (m.NextPassword==""||Regex.IsMatch(m.NextPassword??"",@"\A[a-f0-9]{64}\z"))),"待核对的配置无效。");
    Check(m.Watched!=null&&m.Watched.Count<=512&&m.Watched.All(item=>!String.IsNullOrEmpty(item)&&item.Length<=165&&!item.Any(char.IsControl)),"关注服务清单无效或超过 512 项。");
    Check(Regex.IsMatch(m.Id??"",@"\A[0-9a-f]{32}\z")&&Regex.IsMatch(m.Password??"",@"\A[a-f0-9]{64}\z"),"凭据不完整。");
    Check(!String.IsNullOrWhiteSpace(m.Name)&&m.Name.Length<=42&&!m.Name.Any(char.IsControl),"请填写 1 至 42 个字符的名称。");
@@ -118,7 +126,7 @@ public static partial class Engine {
     string previous=existing==null?null:existing.Id;
     if(existing!=null){
         Check(list.Any(x=>x.Id==previous)&&m.Id==previous,"原档案已变化，请重新打开。");
-        Check(existing.Imports.Count==0||existing.Host==m.Host,"请先移除已导入的本地节点，再更换服务器地址。");
+        Check(existing.Imports.Count==0&&existing.Bindings.Count==0||existing.Host==m.Host,"请先移除已导入的本地节点，再更换服务器地址。");
         Check(!existing.Instances(false).Any(x=>x.InUse)||(existing.Host==m.Host&&existing.Port==m.Port),"节点未确认移除，不能替换地址或端口。");
         if(existing.Host!=m.Host){
            // Keep the editable server fields only. Each host owns all four identities.
@@ -196,7 +204,8 @@ rules:
    return Script().Replace("__REQUEST_JSON__",Request(m,op));
  }
  static string Request(Machine m,string op){
-   Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats","inspect","import-node"}.Contains(op),"未知操作。");
+   Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats","inspect","import-node","supervise"}.Contains(op),"未知操作。");
+   if(op=="supervise")return m.AdminRequest();
    if(op=="import-node"){
        Check(!String.IsNullOrEmpty(m.ImportSource)&&m.ImportAccount!=null&&m.ImportAccount.Length<=80,"请先选择配置来源。");
        return new JavaScriptSerializer().Serialize(new {act=op,kind=m.Kind,source=m.ImportSource,account=m.ImportAccount});
@@ -205,7 +214,9 @@ rules:
    if(op=="inspect"||op=="stats")return new JavaScriptSerializer().Serialize(new {act=op,kind=m.Kind});
    string proof;
    using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
-   var data=new {kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=RequestedAccess(m,op)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0,
+   string nextProof=proof;
+   if(m.NextPassword!="")using(var h=SHA256.Create())nextProof=BitConverter.ToString(h.ComputeHash(Encoding.ASCII.GetBytes(m.NextPassword))).Replace("-","").ToLowerInvariant();
+   var data=new {newPort=(op=="repair"||op=="check")?m.NextPort:0,newProof=nextProof,newKey=op=="repair"?m.NextPassword:"",kind=m.Kind,domain=m.Domain,siblings=m.Siblings,act=op,id=m.Id,port=m.Port,access=RequestedAccess(m,op)?"dynamic":"fixed",key=op=="install"?m.Password:"",proof=proof,pin=m.Pin??"",pending=m.Pending?1:0,
        expected_public=op=="repair"&&(m.Kind=="wg"||m.Kind=="vless")?(m.PublicKey??""):""};
    return new JavaScriptSerializer().Serialize(data);
  }
@@ -255,9 +266,10 @@ rules:
  static void Authorize(Machine m,string op){
     Validate(m);
     Check(m.External==null,"导入节点没有远端管理权限。");
+    Check(!m.MonitorMode||op=="stats"||op=="inspect"||op=="import-node"||op=="supervise","仅监控模式不允许管理服务。");
     Check(op!="upgrade"||m.Ready,"请先检查并启动节点。");
     Check(op!="install"||(m.Eligible&&!m.HasProfile&&!m.Pending),"请先检查服务器。");
-    Check(op=="check"||op=="install"||op=="stats"||op=="inspect"||op=="import-node"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
+    Check(op=="check"||op=="install"||op=="stats"||op=="inspect"||op=="import-node"||op=="supervise"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
  }
  internal static ProcessStartInfo Connection(Machine m,bool silent,int size,string channel,string sessionPath=null,bool cached=false){
     string ssh=Path.Combine(Environment.SystemDirectory,@"OpenSSH\ssh.exe");
@@ -343,12 +355,13 @@ rules:
     proc.WaitForExit();
  }
  static void Reply(Machine m,string op,Action<string> report,IEnumerable<string> lines,Func<int> status,Func<string,bool> confirmRecovery=null){
-    if(op=="import-node"){NodeReply(m,report,lines,status);return;}
-    string pub=null;string result=null,value=null,error=null,os=m.OS,capacity=m.Capacity;bool legacy=false;bool? access=null;
+    if(op=="import-node"||op=="supervise"){NodeReply(m,report,lines,status);return;}
+    bool revised=false;string pub=null;string result=null,value=null,error=null,os=m.OS,capacity=m.Capacity;bool legacy=false;bool? access=null;
     foreach(var line in lines){
       if(!line.StartsWith("YZ1|")||line.Length>320)continue;
       var pieces=line.Split(new[]{'|'},3);if(pieces.Length!=3)continue;
       string kind=pieces[1],v=pieces[2].Replace(m.Password,"***");
+      if(kind=="revision"){Check(op=="check"&&m.NextPort!=0&&v=="updated"&&!revised,"修订回执不一致。");revised=true;continue;}
       if(kind=="public"){Check(pub==null&&Machine.KeyOK(m.Kind,v),"节点公钥异常");pub=v;continue;}
       if(op=="stats"&&(kind=="unit"||kind=="space"||kind=="item"||kind=="listing")){
           report(kind+":"+v);continue;
@@ -395,6 +408,7 @@ rules:
         m.Pin=value;m.Eligible=m.Missing=false;
         m.State=result=="stopped"?"已停止":result=="ready"?"已部署":"需检查";
     }else AcceptReply(m,op,result,value,code);
+    if((result=="ready"||result=="stopped")&&(op=="check"||op=="repair"))m.FinishRevision(op=="repair"||revised);
     if(pub!=null)m.PublicKey=pub;
     m.OS=os;m.Capacity=capacity;m.Legacy=legacy;
     if(reportsMode)m.DynamicIp=access.Value;
