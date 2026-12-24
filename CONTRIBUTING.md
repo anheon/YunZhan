@@ -16,7 +16,8 @@
 | src/SshKeyFile.cs | 本地私钥文件格式、权限检查与确认修复 |
 | src/SshIdentity.cs | SSH 私钥文件选择、旧版加密私钥兼容和会话文件清理 |
 | src/SshPrompt.cs | SSH 主机指纹确认和密码输入窗口 |
-| src/Workspace.cs、Operations.cs | 首页、监控、部署和批量管理 |
+| src/Workspace.cs、Health.cs、Operations.cs | 首页、监控、服务清单、部署和批量管理 |
+| src/LoginMemory.cs | 本次运行的 SSH 登录凭据及登录助手通信 |
 | src/Protocols.cs、Client.cs、SpeedTest.cs | 协议模型、Mihomo 导出和测速 |
 | src/DataCenter.cs、Backup.cs、History.cs | 档案迁移、备份、历史和保留周期 |
 | src/remote.py | 嵌入程序的 Debian 管理脚本模板 |

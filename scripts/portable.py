@@ -6,8 +6,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-NAME = "YunZhan-v2.2.3-win-x64.zip"
-SETUP = "YunZhan-v2.2.3-Setup-x64.exe"
+NAME = "YunZhan-v2.3.1-win-x64.zip"
+SETUP = "YunZhan-v2.3.1-Setup-x64.exe"
 FILES = {
     "YunZhan.exe": ROOT / "build" / "YunZhan.exe",
     "LICENSE": ROOT / "LICENSE",
@@ -30,7 +30,7 @@ scripts/portable.py scripts/release.py src/Art.xaml src/Engine.cs src/Shell.cs s
 src/icon.ps1 src/remote.py tests/Test.cs tests/installer.ps1 tests/test_remote.py
 tests/test_release.py tests/check_cores.py
 src/Backup.cs src/Client.cs src/DataCenter.cs src/History.cs src/Operations.cs
-src/Protocols.cs src/SshIdentity.cs src/SshKeyFile.cs src/SshPrompt.cs src/SpeedTest.cs src/Workspace.cs src/Updates.cs
+src/Protocols.cs src/SshIdentity.cs src/SshKeyFile.cs src/SshPrompt.cs src/LoginMemory.cs src/Health.cs src/Guide.cs src/SpeedTest.cs src/Workspace.cs src/Updates.cs
 """.split()
 
 
@@ -66,6 +66,8 @@ def package():
         if z.namelist() != SOURCES or any(z.read(n) != b for n, b in source_files()):
             raise ValueError("Source archive does not match build inputs")
     exe = files["YunZhan.exe"]
+    if files["GUIDE.md"] not in exe:
+        raise ValueError("The built-in guide must match the packaged manual")
     for resource in ("remote.py", "Art.xaml"):
         expected = (ROOT / "src" / resource).read_bytes().replace(b"\r\n", b"\n")
         if expected not in exe.replace(b"\r\n", b"\n"):

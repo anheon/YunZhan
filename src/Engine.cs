@@ -18,8 +18,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("2.2.3.0")]
-[assembly:AssemblyFileVersion("2.2.3.0")]
+[assembly:AssemblyVersion("2.3.1.0")]
+[assembly:AssemblyFileVersion("2.3.1.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
@@ -35,7 +35,7 @@ public partial class Machine {
     }
  }}
  public int Ssh=22,Port=39184;
- public bool Eligible,Demo,Legacy;
+ public bool Eligible,Legacy;
  public bool Pending,Lightsail,DynamicIp;
  [ScriptIgnore] public bool? RequestedDynamic;
  [ScriptIgnore] public bool Missing;
@@ -44,9 +44,9 @@ public partial class Machine {
     Missing=Eligible=false;
     if(HasProfile)State="需检查";
  }
- public bool HasProfile {get{return !Demo && Regex.IsMatch(Pin??"",@"\A[0-9a-f]{64}\z");}}
- public bool Ready {get{return State=="已部署"&&(Demo||HasProfile);}}
- [ScriptIgnore] public bool AccessKnown {get{return !Missing&&!Pending&&(Ready||State=="已停止"&&(Demo||HasProfile));}}
+ public bool HasProfile {get{return Regex.IsMatch(Pin??"",@"\A[0-9a-f]{64}\z");}}
+ public bool Ready {get{return State=="已部署"&&HasProfile;}}
+ [ScriptIgnore] public bool AccessKnown {get{return !Missing&&!Pending&&(Ready||State=="已停止"&&HasProfile);}}
  [ScriptIgnore] public bool RepairDynamic {get{return AccessKnown&&DynamicIp;}}
  [ScriptIgnore] public string AccessLabel {get{return !AccessKnown?"访问模式未确认":DynamicIp?"动态 IP":"固定 IP";}}
  public void Reopen(){
@@ -55,7 +55,6 @@ public partial class Machine {
     if(State=="检查通过"||(State=="已部署"&&!HasProfile))State="待检查";
  }
  public Machine Copy(){return (Machine)MemberwiseClone();}
- public static Machine Example(){return new Machine{Id="demo",Demo=true,Name="东京 · 演示节点",Host="192.0.2.10",OS="Debian 13 · amd64",Capacity="可用内存 384 MB · 可用磁盘 13 GB"};}
  public static Machine New(){return new Machine{Id=Guid.NewGuid().ToString("N"),Password=Engine.RandomHex()};}
 }
 public static partial class Engine {
@@ -65,7 +64,8 @@ public static partial class Engine {
  public static string RandomHex(){var a=new byte[32];using(var rng=new RNGCryptoServiceProvider())rng.GetBytes(a);return BitConverter.ToString(a).Replace("-","").ToLowerInvariant();}
  public static void Check(bool ok,string why){if(!ok)throw new InvalidOperationException(why);}
  public static void Validate(Machine m){
-   Check(m!=null&&!m.Demo,"请选择真实档案。");
+   Check(m!=null,"请选择真实档案。");
+   Check(m.Watched!=null&&m.Watched.Count<=512&&m.Watched.All(item=>!String.IsNullOrEmpty(item)&&item.Length<=165&&!item.Any(char.IsControl)),"关注服务清单无效或超过 512 项。");
    Check(Regex.IsMatch(m.Id??"",@"\A[0-9a-f]{32}\z")&&Regex.IsMatch(m.Password??"",@"\A[a-f0-9]{64}\z"),"凭据不完整。");
    Check(!String.IsNullOrWhiteSpace(m.Name)&&m.Name.Length<=42&&!m.Name.Any(char.IsControl),"请填写 1 至 42 个字符的名称。");
    IPAddress ip=null;
@@ -85,7 +85,7 @@ public static partial class Engine {
    }finally{if(File.Exists(tmp))File.Delete(tmp);}
  }
  public static void Save(string path,List<Machine> list){
-   var rows=list.Where(x=>!x.Demo).ToList();ValidateRows(rows);
+   var rows=list.ToList();ValidateRows(rows);
    var raw=Encoding.UTF8.GetBytes("YZ2\n"+new JavaScriptSerializer().Serialize(rows));
    var enc=ProtectedData.Protect(raw,null,DataProtectionScope.CurrentUser);
    Check(enc.Length<4194304,"档案超过 4 MB，原文件未改动。");
@@ -196,6 +196,7 @@ rules:
  }
  static string Request(Machine m,string op){
    Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats","inspect"}.Contains(op),"未知操作。");
+   if(op=="stats"&&m.Detailed)return new JavaScriptSerializer().Serialize(new {act=op,kind=m.Kind,detail=true});
    if(op=="inspect"||op=="stats")return new JavaScriptSerializer().Serialize(new {act=op,kind=m.Kind});
    string proof;
    using(var hash=SHA256.Create())proof=BitConverter.ToString(hash.ComputeHash(Encoding.ASCII.GetBytes(m.Password))).Replace("-","").ToLowerInvariant();
@@ -252,7 +253,7 @@ rules:
     Check(op!="install"||(m.Eligible&&!m.HasProfile&&!m.Pending),"请先检查服务器。");
     Check(op=="check"||op=="install"||op=="stats"||op=="inspect"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
  }
- internal static ProcessStartInfo Connection(Machine m,bool silent,int size,string channel,string sessionPath=null){
+ internal static ProcessStartInfo Connection(Machine m,bool silent,int size,string channel,string sessionPath=null,bool cached=false){
     string ssh=Path.Combine(Environment.SystemDirectory,@"OpenSSH\ssh.exe");
     Check(File.Exists(ssh),"请在 Windows 可选功能中安装 OpenSSH 客户端。");
     Directory.CreateDirectory(Home);
@@ -263,18 +264,18 @@ rules:
         Check(!String.IsNullOrEmpty(identity)&&File.Exists(identity),"SSH 私钥缺失，请编辑档案并重新选择私钥文件。");
         key=" -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -i \""+identity+"\"";
     }else if(m.LoginMode=="password"){
-        Check(!silent,"账号密码登录需手动刷新监控。");
+        Check(!silent||cached,"请手动刷新并勾选本次运行记住密码。");
         key=" -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive";
     }
     string target=Destination(m);
     if(size>0)target=target.Replace("-u -", "-u -c 'import sys;exec(sys.stdin.buffer.read("+size+"))'");
     string args="-F none -T -o StrictHostKeyChecking="+(silent?"yes":"ask")+" -o UserKnownHostsFile=hosts -o HashKnownHosts=yes -o GlobalKnownHostsFile=none -o UpdateHostKeys=no -o NumberOfPasswordPrompts=1 -o FingerprintHash=sha256 -o ConnectTimeout=14 -o ServerAliveInterval=20 -o ServerAliveCountMax=3"+key+" -p "+m.Ssh+" "+target;
-    if(silent)args="-o BatchMode=yes "+args;
+    if(silent&&!cached)args="-o BatchMode=yes "+args;
 
     var info=new ProcessStartInfo(ssh,args){WorkingDirectory=Home,UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true};
     var env=info.EnvironmentVariables;
-    env["SSH_ASKPASS_REQUIRE"]=silent?"never":"force";
-    if(!silent){
+    env["SSH_ASKPASS_REQUIRE"]=silent&&!cached?"never":"force";
+    if(!silent||cached){
         // Windows OpenSSH may misdecode non-ASCII SSH_ASKPASS paths. Use
         // the exact executable in its own directory, never a PATH search.
         string exe=Assembly.GetExecutingAssembly().Location;
@@ -284,6 +285,7 @@ rules:
         env["SSH_ASKPASS"]=@".\"+Path.GetFileName(exe);
         env["DISPLAY"]=":0";
         env["YUNZHAN_SSH_EVENT"]=channel;
+        env["YUNZHAN_SSH_SILENT"]=silent?"1":"0";
         env["YUNZHAN_SSH_TARGET"]=(m.Lightsail?"admin@":"root@")+m.Host+":"+m.Ssh;
     }
     return info;
@@ -341,7 +343,9 @@ rules:
       var pieces=line.Split(new[]{'|'},3);if(pieces.Length!=3)continue;
       string kind=pieces[1],v=pieces[2].Replace(m.Password,"***");
       if(kind=="public"){Check(pub==null&&Machine.KeyOK(m.Kind,v),"节点公钥异常");pub=v;continue;}
-      if(op=="stats"&&kind=="unit"){report("unit:"+v);continue;}
+      if(op=="stats"&&(kind=="unit"||kind=="space"||kind=="item"||kind=="listing")){
+          report(kind+":"+v);continue;
+      }
       if(kind=="inventory"||kind=="sample"||kind=="stopped"||kind=="eligible"||kind=="ready"||kind=="removed"||kind=="absent"||kind=="attention"||kind=="notinstalled"){
          if(result!=null)error="收到多条完成信息，请重新检查。";
          result=kind;value=v;continue;
@@ -409,6 +413,7 @@ rules:
     int sequence;
     string host,key,inline,login;
     SessionKey sessionKey;
+    LoginMemory memory;
     void ReleaseKey(){
         if(sessionKey==null)return;
         try{sessionKey.Dispose();sessionKey=null;}
@@ -422,9 +427,10 @@ rules:
         host=m.Host;port=m.Ssh;key=m.KeyFile;inline=m.InlineKey;login=m.LoginMode;admin=m.Lightsail;
         byte[] script=Encoding.UTF8.GetBytes(Script().Replace("__REQUEST_JSON__","{}")+"\n");
         var channel=@"Local\YunZhanAsk-"+Guid.NewGuid().ToString("N");
-        if(!silent)dismissed=new EventWaitHandle(false,EventResetMode.ManualReset,channel);
+        if(fixture==null)memory=new LoginMemory(m,channel,silent);
+        if(!silent||memory!=null&&memory.Cached)dismissed=new EventWaitHandle(false,EventResetMode.ManualReset,channel);
         if(fixture==null&&inline!="")sessionKey=new SessionKey(inline);
-        var info=fixture==null?Connection(m,silent,script.Length,channel,sessionKey==null?null:sessionKey.FileName):fixture();
+        var info=fixture==null?Connection(m,silent,script.Length,channel,sessionKey==null?null:sessionKey.FileName,memory.Cached):fixture();
         info.UseShellExecute=false;info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.StandardOutputEncoding=Encoding.UTF8;
         proc=new Process{StartInfo=info};
         Check(proc.Start(),"OpenSSH 未能启动。");
@@ -440,6 +446,7 @@ rules:
             if(sessionKey!=null&&line.StartsWith("YZ1|",StringComparison.Ordinal))ReleaseKey();
             if(line.StartsWith("YZ1|end|",StringComparison.Ordinal)){
                 Check(line=="YZ1|end|"+sequence,"回执顺序异常，请重新检查。");
+                if(memory!=null){memory.Finish(true);memory.Dispose();memory=null;}
                 complete=true;
                 yield break;
             }
@@ -454,7 +461,8 @@ rules:
         // A missing sample cannot invalidate a successful inventory response.
         var lines=new List<string>();
         try{
-            Run(m,"stats",lines.Add,null,cancel:cancel);
+            var copy=m.Copy();copy.Detailed=true;
+            Run(copy,"stats",lines.Add,null,cancel:cancel);
             return Sample.Parse(lines);
         }catch(Exception ex){
             if(!inventory||!(ex is InvalidOperationException||ex is FormatException||
@@ -502,6 +510,7 @@ rules:
             proc.Dispose();
         }
         ReleaseKey();
+        if(memory!=null){memory.Dispose();memory=null;}
         if(dismissed!=null){dismissed.Set();dismissed.Dispose();}
     }
  }

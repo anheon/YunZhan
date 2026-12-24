@@ -23,6 +23,7 @@ public partial class Shell {
         internal readonly TextBox Visible=new TextBox{MaxLength=512,IsUndoEnabled=false,Visibility=Visibility.Collapsed};
         internal readonly Button Toggle=new Button{Width=94,Height=40,FontSize=14,Background=B("#EAF1FF"),
             Foreground=B(Blue),BorderThickness=new Thickness(0),Cursor=System.Windows.Input.Cursors.Hand};
+        internal readonly CheckBox Remember=Option("本次运行期间不再重复输入",false);
         internal readonly TextBlock Status=T("",13,Muted);
         internal readonly FrameworkElement View;
         readonly Button accept;
@@ -39,7 +40,7 @@ public partial class Shell {
                 System.Windows.Automation.AutomationProperties.SetName(field,key?"SSH 私钥口令":"SSH 登录密码");
                 editors.Children.Add(field);
             }
-            View=V(Split(editors,Pad(Toggle,10)),Pad(Status,0,9));
+            View=V(Split(editors,Pad(Toggle,10)),Pad(Status,0,9),Pad(Remember,0,14));
             Hidden.PasswordChanged+=delegate{Refresh();};
             Visible.TextChanged+=delegate{Refresh();};
             Toggle.Click+=delegate{
@@ -74,6 +75,11 @@ public partial class Shell {
         internal string Value(){return Revealed?Visible.Text:Hidden.Password;}
         internal void Clear(){Visible.Clear();Hidden.Clear();}
     }
+    static int Answer(byte[] bytes){
+        try{using(var stdout=Console.OpenStandardOutput()){stdout.Write(bytes,0,bytes.Length);stdout.Flush();}}
+        finally{Array.Clear(bytes,0,bytes.Length);}
+        return 0;
+    }
     internal static int SshPrompt(string[] args,string channel){
         try{
             using(var stop=EventWaitHandle.OpenExisting(channel)){
@@ -83,6 +89,13 @@ public partial class Shell {
                 bool verify=fp!="",key=prompt.StartsWith("Enter passphrase",StringComparison.Ordinal);
                 bool password=prompt.EndsWith("password:",StringComparison.OrdinalIgnoreCase);
                 if(!verify&&!key&&!password){stop.Set();return 1;}
+                if(verify&&Environment.GetEnvironmentVariable("YUNZHAN_SSH_SILENT")=="1")return 1;
+                if(!verify){
+                    bool silent;
+                    var response=LoginMemory.Take(channel,key,out silent);
+                    if(response!=null)return Answer(response);
+                    if(silent)return 1;
+                }
                 var target=Environment.GetEnvironmentVariable("YUNZHAN_SSH_TARGET");
                 var dialog=new Window{Title="云栈 · SSH 登录",Width=490,SizeToContent=SizeToContent.Height,
                     ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.CenterScreen,
@@ -98,8 +111,8 @@ public partial class Shell {
                     FontFamily=new System.Windows.Media.FontFamily("Consolas"),Foreground=B(Ink)};
                 dialog.Content=Pad(V(Heading(title,target),Pad(verify?(FrameworkElement)fingerprint:input.View,0,18),
                     Pad(T(verify?"请与服务商控制台提供的 SHA-256 指纹逐字核对。无法核实时请取消。":
-                        key?"请输入这份私钥的解锁口令（passphrase）。口令仅用于本次连接，不保存到档案。":
-                        "请输入服务器账号的登录密码（password）。密码仅用于本次连接，不保存到档案。",13,Muted),0,12),
+                        key?"请输入这份私钥的解锁口令（passphrase）。退出云栈后清除。":
+                        "请输入服务器账号的登录密码（password）。退出云栈后清除。",13,Muted),0,12),
                     Pad(H(cancel,Pad(accept,10)),0,22)),26,24,26,24);
                 dialog.Loaded+=delegate{dialog.Activate();if(verify)cancel.Focus();else input.Hidden.Focus();};
                 var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
@@ -114,9 +127,11 @@ public partial class Shell {
                     timer.Stop();
                     if(input!=null)input.Clear();
                 }
-                try{using(var stdout=Console.OpenStandardOutput()){stdout.Write(bytes,0,bytes.Length);stdout.Flush();}}
-                finally{Array.Clear(bytes,0,bytes.Length);}
-                return 0;
+                if(input!=null&&input.Remember.IsChecked==true){
+                    try{LoginMemory.Offer(channel,key,bytes);}
+                    catch{Array.Clear(bytes,0,bytes.Length);throw;}
+                }
+                return Answer(bytes);
             }
         }catch{return 1;}
     }

@@ -179,7 +179,7 @@ public class Test {
     Req(protect.Ready&&!protect.Pending&&protect.Password==k);
     Console.WriteLine("Local stdin/stdout exchange, UTF-8, duplicate response, failure and interrupted output OK");
     MustFail(()=>Engine.Payload(m,"unknown"));
-    MustFail(()=>Engine.Payload(Machine.Example(),"install"));
+    MustFail(()=>Engine.Payload(new Machine(),"install"));
     int opens=0;
     using(var batch=new Engine.Batch(()=>{opens++;return Fake("batch");})){
         var item=m.Copy();item.Pin="";item.Eligible=false;
@@ -483,10 +483,71 @@ public class Test {
         Console.WriteLine("SSH file-only input, custom SSH port, legacy DPAPI, ACL, cleanup and backup exclusion OK");
     }finally{Engine.Home=old;}
  }
+ static void TestLoginMemory(){
+    LoginMemory.Forget();
+    var m=Machine.New();m.SshAuth="password";m.Name="mock";m.Host="1.1.1.1";
+    var other=m.Copy();other.Ssh++;
+    string name=@"Local\YunZhanAsk-"+Guid.NewGuid().ToString("N");
+    bool silent;
+    var bytes=Encoding.UTF8.GetBytes("only a fixture\n");
+    using(var exchange=new LoginMemory(m,name,false)){
+        Req(LoginMemory.Take(name,false,out silent)==null&&!silent);
+        LoginMemory.Offer(name,false,bytes);
+        Req(!LoginMemory.Has(m));exchange.Finish(false);
+    }
+    Req(!LoginMemory.Has(m));
+    using(var exchange=new LoginMemory(m,name,false)){
+        LoginMemory.Offer(name,false,bytes);
+        exchange.Finish(true);
+    }
+    using(var exchange=new LoginMemory(other,name,false)){
+        LoginMemory.Offer(name,false,bytes);
+        Req(LoginMemory.Take(name,false,out silent)==null);
+        exchange.Finish(true);
+        Req(!LoginMemory.Has(other));
+    }
+    Req(LoginMemory.Has(m)&&!LoginMemory.Has(other)&&m.Instances().All(LoginMemory.Has));
+    Req(!new JavaScriptSerializer().Serialize(m).Contains("only a fixture"));
+    using(var exchange=new LoginMemory(m,name,true)){
+        Req(LoginMemory.Take(name,true,out silent)==null&&silent);
+        Req(LoginMemory.Take(name,false,out silent).SequenceEqual(bytes)&&silent);
+        Req(LoginMemory.Take(name,false,out silent)==null);
+        exchange.Finish(false);
+    }
+    Req(!LoginMemory.Has(m));
+    using(var exchange=new LoginMemory(m,name,false)){
+        LoginMemory.Offer(name,true,bytes);
+        LoginMemory.Forget();exchange.Finish(true);
+    }
+    Req(!LoginMemory.Has(m));
+    Console.WriteLine("Login memory: opt-in, isolation, failure, lock and replay prevention OK");
+ }
+ static void TestServices(){
+    var m=Machine.New();m.Name="测试";m.Host="1.1.1.1";
+    var s=Sample.Parse(new[]{"unit:hy2,inactive,-1,-1,","unit:wg,inactive,-1,-1,","unit:vless,inactive,-1,-1,","unit:anytls,inactive,-1,-1,",
+        "space:1000000000,4000000000,1200000000","sample:7,30,70,12,34,60,2,A",
+        "item:unit|ssh.service|active|enabled","item:unit|cups.service|inactive|disabled",
+        "item:docker|web|running|","item:port|*:443|tcp|nginx","item:process|nginx|900|23",
+        "item:unit|invalid|failed|","listing:ok"});
+    Req(s.DiskFree==1200000000&&s.MemoryTotal==1000000000&&s.Listing.Complete&&s.Listing.Rows.Count==5);
+    Req(s.Listing.Rows[0].Label.Contains("远程登录")&&s.Listing.Rows[1].Status=="未启用");
+    Req(!s.Listing.Summary(m).Contains("运行失败"));
+    m.Watched.Add(s.Listing.Rows[0].Id);
+    Req(s.Listing.Summary(m).Contains("均在运行"));
+    m.Watched.Add("docker|old");
+    Req(s.Listing.Followed(m).Last().Status=="未检测到"&&s.Listing.Summary(m).Contains("部分未找到"));
+    m.Watched.Remove("docker|old");
+    var file=Path.Combine(Engine.Home,"watch-test.v2");
+    Engine.Save(file,new List<Machine>{m});
+    Req(Engine.Read(file)[0].Watched.Single()=="unit|ssh.service");
+    Req(!new JavaScriptSerializer().Serialize(s).Contains("nginx"));
+    Req(!Engine.Payload(m,"stats").Contains("unit|ssh.service"));
+    Console.WriteLine("Service summary, stopped units, optional details, favorites and space counters OK");
+ }
  static void TestSshSecret(){
     foreach(bool key in new[]{false,true}){
         var accept=new Button();
-        var entry=new Shell.SshSecret(key,accept);
+        var entry=new Shell.SshSecret(key,accept);Req(entry.Remember.IsChecked==false);
         string label=key?"口令":"密码";
         Action toggle=()=>entry.Toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Req(!accept.IsEnabled&&entry.Status.Text.Contains("尚未输入")&&entry.Visible.Visibility==Visibility.Collapsed);
@@ -806,6 +867,22 @@ public class Test {
     var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(image));
     using(var f=File.Create(Path.Combine(root,s+".png")))enc.Save(f);
  }
+ static void TestGuide(){
+    var original=ui;
+    try{
+        var guide=new Shell.GuideView();ui=guide.Root;
+        Req(guide.Selected=="快速上手"&&guide.Matches==15);
+        Snap("guide",920,720);Snap("guide-small",665,470);
+        foreach(var name in guide.Titles){guide.Select(name);Req(guide.Selected==name);}
+        guide.Search.Text="passPHRASE";Req(guide.Matches>=2);
+        guide.Search.Text="权限过宽";Req(guide.Matches>=2);
+        Snap("guide-search",900,640);
+        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==15);
+        guide.Search.Text="yz_no_such_topic";Req(guide.Selected==null&&guide.Matches==0);
+        guide.Select("添加服务器");Req(guide.Matches==15&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
+        Console.WriteLine("Embedded guide: chapters, search, no results and reset OK");
+    }finally{ui=original;}
+ }
  static void Pump(){
     var frame=new DispatcherFrame();var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(1860)};
     timer.Tick+=delegate{timer.Stop();frame.Continue=false;};timer.Start();Dispatcher.PushFrame(frame);
@@ -826,7 +903,7 @@ public class Test {
                i++;
                if(op.StartsWith("batchHost")){
                    var request=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(line);
-                   if(i>2||request.Count!=2||request["act"]!=(i==1?"inspect":"stats")||request["kind"]!="hy2")return 6;
+                   if(i>2||request.Count!=(i==1?2:3)||request["act"]!=(i==1?"inspect":"stats")||request["kind"]!="hy2")return 6;
                    if(i==1)w.WriteLine("YZ1|inventory|"+(op=="batchHostNoSample"?"hy2":op.Substring(9)));
                    else if(op=="batchHostNoSample")w.WriteLine("YZ1|error|unavailable");
                    else{
@@ -896,7 +973,7 @@ public class Test {
    Engine.Home=Path.Combine(root,"sandbox");
    var m=Machine.New();m.Name="隔离验证";m.Pin=new string('f',64);m.Host="1.1.1.1";m.State="已部署";
    string home=Engine.StorePath;
-   Engine.Save(home,new List<Machine>{m,Machine.Example()});
+   Engine.Save(home,new List<Machine>{m});
    Req(!File.ReadAllText(home).Contains(m.Password));var l=Engine.Read(home);Req(l.Count==1&&l[0].Password==m.Password);
    Engine.Save(home,l);Req(Engine.Read(home).Count==1);
    File.WriteAllText(Path.Combine(root,"dummy.yaml"),Engine.Profile(m,false,7890));
@@ -913,12 +990,14 @@ public class Test {
    window=new Shell(true);ui=(FrameworkElement)window.Content;window.Content=null;
    Snap("home");Snap("small",925,615);
     window.ServersTest();Snap("servers");
-    window.EditTest();Snap("new");Snap("new-small",925,610);window.PasswordModeTest();Snap("password-mode");window.Help();Snap("guide");
+    window.EditTest();Snap("new");Snap("new-small",925,610);window.PasswordModeTest();Snap("password-mode");TestGuide();
     window.Backup();Snap("backup");window.SpeedPage();Snap("speed");
     window.Settings();Snap("settings");
-    var demo=Machine.Example();var all=demo.Instances();
-    window.MonitorOnlyTest();Snap("monitor-only");Snap("monitor-small",925,610);
+    var demo=Machine.New();demo.Name="测试服务器";demo.Host="192.0.2.10";var all=demo.Instances();
+    var server=window.MonitorOnlyTest();Snap("monitor-only");Snap("monitor-small",925,610);
+    window.Services(server);Snap("services");Snap("services-small",925,610);
     window.Deploy(demo);Snap("choose",925,635);Req(window.UnselectedTest());
+    window.testGroup=true;
     window.RunGroup(demo,all,"install",true);Pump();
     Req(all.Count==4&&all.All(n=>n.Ready&&n.DynamicIp));
     window.Hub(demo);Snap("multi");Snap("multi-small",925,620);
@@ -935,7 +1014,7 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    Req(window.DemoPollingTest());TestRecheckAndRecovery();TestUpdates();TestIdentity();TestSshSecret();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
+    window.testGroup=false;Req(window.PollingTest(server));TestRecheckAndRecovery();TestUpdates();TestIdentity();TestLoginMemory();TestServices();TestSshSecret();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;
@@ -943,11 +1022,14 @@ public class Test {
  }
 }
 public partial class Shell {
- internal void MonitorOnlyTest(){
+ internal Machine MonitorOnlyTest(){
     var m=Machine.New();m.Name="东京 · 示例服务器";m.Host="192.0.2.10";m.Inventory="hy2";m.OS="Debian 13 · x86_64";
-    StoreReading(m,new Sample{At=History.Now,Boot="sample",Cpu=8,Mem=34,Disk=17,Connections=12});
+    m.Watched.Add("unit|ssh.service");m.Watched.Add("unit|hysteria-server.service");
+    StoreReading(m,new Sample{At=History.Now-5,Boot="sample",Up=2246400,Tx=1,Rx=1});
+    StoreReading(m,new Sample{At=History.Now,Boot="sample",Cpu=8,Mem=34,Disk=40,Up=2246405,Connections=12,Tx=1900001,Rx=6000001,
+        MemoryTotal=2000000000,DiskTotal=20000000000,DiskFree=12000000000,Listing=FixtureServices()});
     banner="已添加服务器，当前仅监控。未改动服务器上的服务。";
-    Hub(m);
+    Hub(m);return m;
  }
  internal bool UnselectedTest(){
     var queue=new Queue<DependencyObject>();queue.Enqueue(panel);int boxes=0;
@@ -990,20 +1072,34 @@ public partial class Shell {
         }
     }finally{prefs=oldPrefs;nodes=oldNodes;}
  }
- internal bool DemoPollingTest(){
-    // Even a regression cannot log in with this invalid fixture.
-    nodes.Add(new Machine{Name="offline",Host="invalid"});
-    prefs.Auto=true;
-    var demo=example;demo.State="已部署";
-    try{
-        foreach(Action open in new Action[]{()=>Hub(demo),()=>Deploy(demo),()=>Batch(demo),
-                ()=>Manage(demo,demo),()=>Profiles(demo),()=>Bench(demo)}){
-            open();nextPoll=0;Tick();
-            if(cursor!=0||!demoPage)return false;
+    static ServiceList FixtureServices(){
+        var list=new ServiceList();
+        foreach(var item in new[]{"unit|ssh.service|active|enabled","unit|cron.service|active|enabled",
+            "unit|systemd-journald.service|active|static","unit|systemd-timesyncd.service|active|enabled",
+            "unit|cups.service|inactive|disabled","unit|hysteria-server.service|active|enabled",
+            "docker|web|running|","port|0.0.0.0:22|tcp|sshd · PID 340","process|nginx|810|25"})
+            list.Append("item:"+item);
+        list.Append("listing:ok");
+        return list;
+    }
+    static void Simulate(Machine n,string op,bool wide){
+        if(op=="check"){n.Eligible=!n.InUse;if(n.Eligible)n.State="检查通过";return;}
+        if(op=="remove"){n.Pin="";n.State="已卸载";n.DynamicIp=false;n.Speed="";}
+        else {
+            if(op=="repair"||op=="install")n.DynamicIp=wide;
+            n.Pin=new string('f',64);n.State=op=="stop"?"已停止":"已部署";
         }
-        Monitor(demo);nextPoll=0;Tick();
-        if(cursor!=0||sim.Last(demo.Id)==null)return false;
-        WindowState=WindowState.Minimized;nextPoll=0;Tick();
+        n.Eligible=false;
+    }
+ internal bool testGroup;
+ static Score TestScore(Machine n,int level){
+    return new Score{Node=n.Id,Title=n.Name+" / "+n.Label,Level=level,Cold=152,Repeat=70,Jitter=4,Success=100,Speed=12.5};
+ }
+ internal bool PollingTest(Machine server){
+    prefs.Auto=false;
+    try{
+        Monitor(server);nextPoll=pollClock.ElapsedMilliseconds+300000;
+        WindowState=WindowState.Minimized;Tick();
         if(nextPoll-pollClock.ElapsedMilliseconds<290000)return false;
         WindowState=WindowState.Normal;Tick();
         if(nextPoll-pollClock.ElapsedMilliseconds>5000)return false;
@@ -1011,7 +1107,7 @@ public partial class Shell {
         if(nextPoll!=due)return false;
         Servers();prefs.Auto=false;
         nextPoll=pollClock.ElapsedMilliseconds+300000;Tick();
-        return !demoPage&&cursor==0&&nextPoll-pollClock.ElapsedMilliseconds<=30000;
+        return cursor==0&&nextPoll-pollClock.ElapsedMilliseconds<=30000;
     }finally{WindowState=WindowState.Normal;prefs.Auto=false;nodes.Clear();}
  }
 }

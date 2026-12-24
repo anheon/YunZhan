@@ -15,7 +15,8 @@ public class Preferences {
     public Preferences Copy(){return (Preferences)MemberwiseClone();}
 }
 public class Sample {
-    public long Rx,Tx,Up,At,Down,Sent;
+    public long Rx,Tx,Up,At,Down,Sent,MemoryTotal,DiskTotal,DiskFree;
+    [System.Web.Script.Serialization.ScriptIgnore] public ServiceList Listing;
     public int Cpu,Mem,Disk,Connections;
     public string Boot;
     public Dictionary<string,string> Units=new Dictionary<string,string>();
@@ -27,7 +28,17 @@ public class Sample {
     public static Sample Parse(IEnumerable<string> lines){
         var value=new Sample{At=History.Now};
         foreach(var line in lines){
-            if(line.StartsWith("unit:")){
+            if(line.StartsWith("space:")){
+                var f=line.Substring(6).Split(',');
+                long mem,total,free;
+                if(f.Length==3&&long.TryParse(f[0],out mem)&&long.TryParse(f[1],out total)&&long.TryParse(f[2],out free)
+                        &&mem>0&&total>0&&free>=0&&free<=total){
+                    value.MemoryTotal=mem;value.DiskTotal=total;value.DiskFree=free;
+                }
+            }else if(line.StartsWith("item:")||line.StartsWith("listing:")){
+                if(value.Listing==null)value.Listing=new ServiceList();
+                value.Listing.Append(line);
+            }else if(line.StartsWith("unit:")){
                 var f=line.Substring(5).Split(',');
                 Engine.Check((f.Length==5||f.Length==7)&&Machine.Kinds.Contains(f[0]),"服务统计格式不正确");
                 value.Units.Add(f[0],f[1]);

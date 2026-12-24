@@ -76,7 +76,7 @@ public partial class Shell {
             var next=Engine.Merge(keep,chosen);
             Engine.Check(next.Count==keep.Count+chosen.Count,"存在重复档案，请重新选择。");
             if(!Ask("确认本地恢复","恢复 "+chosen.Count+" 条，覆盖 "+(nodes.Count-keep.Count)+" 条。被覆盖档案的旧版内置私钥无法恢复，请另备私钥文件。旧凭据可能已在服务端失效。"))return;
-            Engine.Snapshot(nodes);Engine.Save(Engine.StorePath,next);nodes=next;
+            Engine.Snapshot(nodes);Engine.Save(Engine.StorePath,next);LockLogins();listings.Clear();nodes=next;
             history.Log("","恢复 "+chosen.Count+" 条档案");Servers();
         }),Lite("取消",Vault)),15);
     }
@@ -88,7 +88,7 @@ public partial class Shell {
         Page("软件设置","软件设置","选项保存在当前 Windows 账号内");
         UpdatePanel();
         var theme=Choice(prefs.Theme,"跟随系统","浅色","深色");
-        var auto=Option("自动监控已保存服务器 · 仅使用已核对的 SSH 主机和非交互登录",prefs.Auto);
+        var auto=Option("自动监控 · 仅连接已信任的主机，按需使用本次记住的凭据，不弹窗",prefs.Auto);
         Add(Card(V(Split(T("窗口主题",16,Ink,true),theme),Pad(auto,0,18),
             Pad(T("监控页 5 秒刷新，其他页面每 30 秒轮询一台，最小化后每 5 分钟轮询一台。关闭软件即停止。",13,Muted),0,10))),14);
         var values=new[]{prefs.Raw,prefs.Minute,prefs.Hour,prefs.Tests,prefs.Logs}.Select(x=>Field(x.ToString(),4)).ToArray();
@@ -103,7 +103,7 @@ public partial class Shell {
             ApplyPreferences(updated);
             Theme(prefs.Theme);main.Background=B(Gray);
             nextPoll=pollClock.ElapsedMilliseconds+5000;banner="设置已保存";Settings();
-        }),Lite("使用指南",Help)),10);
+        }),Lite("使用说明",Help)),10);
         Add(Card(V(Heading("服务端与测速内核","部署使用 sing-box 1.14.10，安装时校验发布包。不会自动升级已有节点。"),
             Pad(T(kernel==""?"测速时选择本机可信的 Mihomo 程序。本次会话内记住选择。":kernel,13,Muted),0,10),
             Pad(Actions(Lite("选择测速内核",()=>{if(SelectCore())Settings();})),0,8))),14);

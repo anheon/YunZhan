@@ -778,6 +778,7 @@ def main(data):
     arch,ram,free=oscheck(data['act'] in ('inspect','stats'))
     if data['act']=='stats':
         monitor()
+        if data.get('detail') is True:service_details()
         return
     if data['act']=='inspect':
         sibling_tables.clear()
@@ -869,6 +870,69 @@ def manage(data,peer,target,arch,ram,free):
     mode=clean_host(data['port'],ram,free)
     if data['act']=='check':say('eligible','可以部署');return
     deploy(data,target,arch,mode)
+# Send only short, typed display fields. Never collect command lines,
+# environment, container metadata, file contents or journal entries.
+def service_details():
+    def query(*args):
+        job=call(*args,seconds=3)
+        return job.stdout.decode('utf-8','replace').splitlines()
+    def emit(group,name,status,detail):
+        fields=[re.sub(r'[\x00-\x1f|\x7f]','?',v)[:n] for v,n in ((name,150),(status,24),(detail,70))]
+        say('item','|'.join([group]+fields))
+    issues=[]
+    def limited(rows,group,limit):
+        if len(rows)>limit:issues.append(group)
+        return rows[:limit]
+    units={}
+    try:
+        for line in query('systemctl','list-unit-files','--type=service','--no-legend','--no-pager'):
+            f=line.split()
+            if len(f)>=2 and f[0].endswith('.service'):units[f[0]]=['inactive',f[1]]
+    except Failure:issues.append('files')
+    try:
+        for line in query('systemctl','list-units','--all','--type=service','--no-legend','--no-pager','--plain'):
+            f=line.split()
+            if len(f)>=4 and f[0].endswith('.service') and f[1:3]!=['not-found','inactive']:
+                units.setdefault(f[0],['unknown',''])[0]='exited' if f[2:4]==['active','exited'] else f[2]
+    except Failure:
+        issues.append('units')
+        for data in units.values():data[0]='unknown'
+    for name in limited(sorted(units),'units',4096):
+        if len(name)>150:
+            issues.append('units')
+            continue
+        emit('unit',name,*units[name])
+    for engine,path in [('docker','/var/run/docker.sock'),('podman','/run/podman/podman.sock')]:
+        if not shutil.which(engine):continue
+        try:
+            # Only query a running local API. Never start a daemon or use
+            # a configured remote context to collect another host's data.
+            daemon='dockerd' if engine=='docker' else 'podman'
+            if not Path(path).is_socket() or not query('ps','-C',daemon,'-o','pid='):
+                issues.append(engine)
+                continue
+            endpoint='unix://'+path
+            cmd=[engine,'--host',endpoint] if engine=='docker' else [engine,'--remote','--url',endpoint]
+            for line in limited(query(*cmd,'ps','-a','--format','{{.Names}}|{{.State}}'),engine,512):
+                f=line.split('|')
+                if len(f)==2:emit(engine,f[0],f[1].lower(),'')
+        except Failure:issues.append(engine)
+    try:
+        for line in limited(query('ss','-Hlnutp'),'ports',2048):
+            f=line.split(None,6)
+            if len(f)<6 or f[0] not in ('tcp','udp'):continue
+            match=re.search(r'\("([^"]+)",pid=(\d+)',line)
+            emit('port',f[4],f[0],match[1]+' · PID '+match[2] if match else '')
+    except Failure:issues.append('ports')
+    try:
+        rows=query('ps','-eo','pid=,rss=,comm=','--sort=-rss')
+        for line in rows[:50]:
+            f=line.split(None,2)
+            if len(f)==3 and f[0].isdigit() and f[1].isdigit():
+                emit('process',f[2],f[0],str(int(f[1])//1024))
+    except Failure:issues.append('process')
+    say('listing',','.join(sorted(set(issues))) or 'ok')
+
 def monitor():
     def cpu():
         fields=list(map(int,Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
@@ -889,6 +953,7 @@ def monitor():
         say('unit',','.join(map(str,[name,props.get('ActiveState','unknown'),count('IPIngressBytes'),count('IPEgressBytes'),props.get('InvocationID',''),count('MemoryCurrent'),count('NRestarts')])))
     time.sleep(.25)
     end,now=cpu()
+    say('space',str(int(mem['MemTotal'])*1024)+','+str(disk.total)+','+str(disk.free))
     say('sample',','.join(map(str,[round(100-100*(now-idle)/max(1,end-start)),
         round(100-100*int(mem['MemAvailable'])/int(mem['MemTotal'])),round(100*disk.used/disk.total),
         sum(int(x[0]) for x in interfaces),sum(int(x[8]) for x in interfaces),uptime,connections,

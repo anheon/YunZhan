@@ -30,7 +30,7 @@ public partial class Shell {
             if(choices.Children.Count>0)Add(Card(V(T(m.Name,15,Ink,true),Pad(choices,0,7)),White,16),10);
         }
         if(available.Count==0)Add(Card(V(Heading("还没有可用节点","先部署协议，或检查恢复的服务器。"),
-            Pad(Actions(Lite("我的服务器",Servers),Lite("离线演示",()=>Hub(example))),0,10))),14);
+            Pad(Actions(Lite("我的服务器",Servers),Lite("使用说明",Help,"guide")),0,10))),14);
         return available;
     }
     static string Filename(string title,string name,string filter){
@@ -70,7 +70,7 @@ public partial class Shell {
         }
     }
     public void Profiles(Machine root,Machine only=null){
-        Page("我的服务器","导出配置",root!=null&&root.Demo?"离线预览 · 不会导出真实文件":"Mihomo 本地订阅 · 国内直连，海外通过选择组切换",root);
+        Page("我的服务器","导出配置","Mihomo 本地订阅 · 国内直连，海外通过选择组切换");
         var selected=NodeList(root,only);if(selected.Count==0)return;
         var preview=T("",13,Muted);
         Action refresh=delegate{
@@ -82,26 +82,24 @@ public partial class Shell {
         refresh();
         Add(Card(V(T("脱敏预览",16,Ink,true),Pad(preview,0,9))),14);
         Add(Tip("文件含明文凭据，勿上传或分享。导入前请保留旧配置。只有通过核对的节点才会列出。"),12);
-        if(root==null||!root.Demo){
-            Action<bool> save=split=>{
-                var list=Chosen(selected);
-                var payloads=split?list.Select(n=>Engine.Bundle(new[]{n})).ToArray():new[]{Engine.Bundle(list)};
-                string path=Filename("请选择新文件","YunZhan-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".yaml","Mihomo 配置|*.yaml");
-                if(path==null)return;
-                Engine.Check(Path.GetExtension(path).ToLowerInvariant()==".yaml","请使用 .yaml 扩展名。");
-                var paths=split?list.Select((n,i)=>Path.Combine(Path.GetDirectoryName(path),
-                    Path.GetFileNameWithoutExtension(path)+"-"+(i+1)+"-"+n.Label+".yaml")).ToArray():new[]{path};
-                WriteProfiles(paths,payloads);
-                foreach(var n in list){
-                    history.Add("version",n.Owner,Stamp()+"    "+n.Name+" / "+n.Label+"    "+n.Net+" "+n.Port+"    "+(split?"独立":"组合")+"导出");
-                    history.Log(n.Owner,"导出 "+n.Label+" 配置");
-                }
-                MessageBox.Show("已保存 "+payloads.Length+" 份配置至\n"+Path.GetDirectoryName(path),"云栈");
-            };
-            Add(Actions(Btn("导出所选配置",()=>save(false)),Lite("分别导出",()=>save(true))),14);
-            var versions=history.Recent<string>("version",root==null?null:root.Id,10);
-            if(versions.Count>0)Add(Card(Heading("导出记录",String.Join("\n",versions))),12);
-        }
+        Action<bool> save=split=>{
+            var list=Chosen(selected);
+            var payloads=split?list.Select(n=>Engine.Bundle(new[]{n})).ToArray():new[]{Engine.Bundle(list)};
+            string path=Filename("请选择新文件","YunZhan-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".yaml","Mihomo 配置|*.yaml");
+            if(path==null)return;
+            Engine.Check(Path.GetExtension(path).ToLowerInvariant()==".yaml","请使用 .yaml 扩展名。");
+            var paths=split?list.Select((n,i)=>Path.Combine(Path.GetDirectoryName(path),
+                Path.GetFileNameWithoutExtension(path)+"-"+(i+1)+"-"+n.Label+".yaml")).ToArray():new[]{path};
+            WriteProfiles(paths,payloads);
+            foreach(var n in list){
+                history.Add("version",n.Owner,Stamp()+"    "+n.Name+" / "+n.Label+"    "+n.Net+" "+n.Port+"    "+(split?"独立":"组合")+"导出");
+                history.Log(n.Owner,"导出 "+n.Label+" 配置");
+            }
+            MessageBox.Show("已保存 "+payloads.Length+" 份配置至\n"+Path.GetDirectoryName(path),"云栈");
+        };
+        Add(Actions(Btn("导出所选配置",()=>save(false)),Lite("分别导出",()=>save(true))),14);
+        var versions=history.Recent<string>("version",root==null?null:root.Id,10);
+        if(versions.Count>0)Add(Card(Heading("导出记录",String.Join("\n",versions))),12);
         Add(Lite("返回",()=>{if(root==null)Home();else Hub(root);}),12);
     }
     bool SelectCore(){
@@ -110,7 +108,7 @@ public partial class Shell {
         kernel=d.FileName;return true;
     }
     public void Bench(Machine root,Machine only=null){
-        Page("网络测速","网络测速",root!=null&&root.Demo?"演示结果使用模拟值，不联网":"逐项测试当前电脑到节点的实际表现，不修改系统代理",root);
+        Page("网络测速","网络测速","逐项测试当前电脑到节点的实际表现，不修改系统代理");
         var level=Choice(1,"快速 · 仅请求","标准 · 5 MB / 节点","深度 · 30 MB / 节点");
         var info=T("",13,Muted);
         Add(Split(Pad(info,0,0,10),level));
@@ -122,7 +120,7 @@ public partial class Shell {
         };
         level.SelectionChanged+=delegate{update();};
         foreach(var c in selection.Values){c.Checked+=delegate{update();};c.Unchecked+=delegate{update();};}update();
-        var db=root!=null&&root.Demo?sim:history;
+        var db=history;
         var result=V();var old=V();
         Action log=delegate{
             old.Children.Clear();
@@ -132,12 +130,10 @@ public partial class Shell {
         log();
         Add(Actions(Btn("开始测速",()=>{
             var list=Chosen(selection);
-            if(!list[0].Demo){
-                if(!File.Exists(kernel)&&!SelectCore())return;
-                if(!Ask("确认测速","将执行以下内核读取临时配置并访问 Cloudflare。请确认来源可信。固定 IP 节点首次请求失败时，会用已信任的 SSH 密钥只读核对白名单。\n"+kernel+"\n\n"+info.Text))return;
-            }
+            if(!File.Exists(kernel)&&!SelectCore())return;
+            if(!Ask("确认测速","将执行以下内核读取临时配置并访问 Cloudflare。请确认来源可信。固定 IP 节点首次请求失败时，会用已信任的 SSH 密钥只读核对白名单。\n"+kernel+"\n\n"+info.Text))return;
             MeasureBatch(list,level.SelectedIndex,result,log);
-        },Blue,White,40,"speed"),root==null||!root.Demo?Lite("选择内核",()=>SelectCore()):null,
+        },Blue,White,40,"speed"),Lite("选择内核",()=>SelectCore()),
             Lite("导出配置",()=>Profiles(root,only)),root==null?null:Lite("返回管理",()=>Hub(root))),12);
         Add(result,8);Add(Card(V(T("历史记录",16,Ink,true),old)),12);
         Add(Tip("首次与后续请求分开记录。抖动为相邻后续请求的耗时差均值。成功率只计算出口核对请求。下载失败时保留核对结果，该项不参与本轮推荐。"),12);
@@ -152,18 +148,19 @@ public partial class Shell {
                 result.Children.Add(Pad(Card(V(T(n.Name+"   /   "+n.Label,14,Ink,true),Pad(status,0,6)),White,14),0,8));
                 Score score;
                 try{
-                    if(n.Demo){
-                        await Task.Delay(120);int i=Array.IndexOf(Machine.Kinds,n.Kind);
-                        score=new Score{Node=n.Id,Title=n.Name+" / "+n.Label,Level=level,Cold=152-i*9,Repeat=70-i*5,Jitter=4+i,Success=100,Speed=level==0?0:12.5-i*1.25};
-                    }else score=await Task.Run(()=>Engine.Probe(n,kernel,msg=>Dispatcher.Invoke(()=>status.Text=msg),level));
+#if TEST
+                    if(testGroup)score=TestScore(n,level);
+                    else
+#endif
+                    score=await Task.Run(()=>Engine.Probe(n,kernel,msg=>Dispatcher.Invoke(()=>status.Text=msg),level));
                     status.Text=score.Summary();n.Speed=score.Rate();
                     if(!score.DownloadFailed)done.Add(score);
                 }catch(Exception ex){
                     status.Text="未完成 · "+ex.Message;n.Speed="";
                     score=new Score{Node=n.Id,Title=n.Name+" / "+n.Label+"  未完成",Level=level,Failure=ex is SourceMismatch?"固定 IP 白名单与当前 SSH 来源不符":"本次测速未完成"};
                 }
-                var db=Db(n);db.Add("test",n.Id,score);db.Log(n.Owner,n.Label+" 测速 "+(score.Success==0?"未完成":score.Summary()));
-                if(!n.Demo)Persist();
+                var db=history;db.Add("test",n.Id,score);db.Log(n.Owner,n.Label+" 测速 "+(score.Success==0?"未完成":score.Summary()));
+                Persist();
             }
             if(done.Count>1){
                 var best=done.OrderByDescending(x=>x.Rank()).First();

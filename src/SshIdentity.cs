@@ -151,7 +151,7 @@ public partial class Shell {
                 bool key=ByKey.IsChecked==true;
                 keyBox.Visibility=key?Visibility.Visible:Visibility.Collapsed;
                 hint.Visibility=key?Visibility.Collapsed:Visibility.Visible;
-                hint.Text=ByPassword.IsChecked==true?"仅适用于服务器账号密码。若命令含 -i，请选密钥登录，连接时再输入私钥口令。密码不保存，监控需手动刷新。":
+                hint.Text=ByPassword.IsChecked==true?"仅适用于服务器账号密码。若命令含 -i，请选密钥登录，连接时再输入私钥口令。需要自动刷新时，请在登录时勾选本次运行记住密码。":
                     "旧档案继续使用系统默认密钥或密码。选择其他方式并保存后将停用此选项。";
             };
             ByKey.Checked+=delegate{refresh();};ByPassword.Checked+=delegate{refresh();};Legacy.Checked+=delegate{refresh();};
