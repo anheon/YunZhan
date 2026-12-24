@@ -98,7 +98,8 @@ public partial class Shell {
                     FontFamily=new System.Windows.Media.FontFamily("Consolas"),Foreground=B(Ink)};
                 dialog.Content=Pad(V(Heading(title,target),Pad(verify?(FrameworkElement)fingerprint:input.View,0,18),
                     Pad(T(verify?"请与服务商控制台提供的 SHA-256 指纹逐字核对。无法核实时请取消。":
-                        "本次输入只交给 Windows OpenSSH，不保存到档案。",13,Muted),0,12),
+                        key?"请输入这份私钥的解锁口令（passphrase）。口令仅用于本次连接，不保存到档案。":
+                        "请输入服务器账号的登录密码（password）。密码仅用于本次连接，不保存到档案。",13,Muted),0,12),
                     Pad(H(cancel,Pad(accept,10)),0,22)),26,24,26,24);
                 dialog.Loaded+=delegate{dialog.Activate();if(verify)cancel.Focus();else input.Hidden.Focus();};
                 var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};

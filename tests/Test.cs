@@ -370,62 +370,61 @@ public class Test {
         Req(Engine.NormalizeKey(encrypted)==encrypted);
         MustFail(()=>Engine.NormalizeKey(encrypted.Replace("DEK-Info","bad header")));
         foreach(string bad in new[]{"","ssh-ed25519 example","password",m.KeyFile,key+key,key.Replace("END","FAIL"),
-            key.Replace(body,"!"),key.Replace(body,"YWJj"),new string('A',Engine.MaxKeyLength+1)})MustFail(()=>Engine.ProtectKey(bad));
+            key.Replace(body,"!"),key.Replace(body,"YWJj"),new string('A',Engine.MaxKeyLength+1)})MustFail(()=>Engine.NormalizeKey(bad));
         var blank=Machine.New();blank.Name="密钥登录";blank.Host="1.1.1.1";
         var start=new Shell.IdentityEditor(blank);
-        Req(start.ByKey.IsChecked==true&&start.FromFile.IsChecked==true);
+        Req(start.ByKey.IsChecked==true&&start.FilePath.IsReadOnly&&!start.FilePath.AllowDrop);
         MustFail(()=>start.Apply(blank));
         var legacy=new Shell.IdentityEditor(blank,true);
         Req(legacy.Legacy.IsChecked==true);
         legacy.Apply(blank);Req(blank.LoginMode=="");
         var ui=new Shell.IdentityEditor(m);
-        Req(ui.FromFile.IsChecked==true&&ui.FilePath.Text==m.KeyFile);
-        string dropped=Path.Combine(Engine.Home,"临时 示例.pem");
-        File.WriteAllText(dropped,"test");File.WriteAllText(dropped+".pub","public");
-        ui.SelectFile(new[]{dropped});
+        Req(ui.ByKey.IsChecked==true&&ui.FilePath.Text==m.KeyFile);
+        string keyPath=Path.Combine(Engine.Home,"测试 id_ed25519");
+        File.WriteAllText(keyPath,"test");File.WriteAllText(keyPath+".pub","public");
+        ui.SelectFile(keyPath);
         MustFail(()=>ui.Apply(m));
-        MustFail(()=>ui.SelectFile(new[]{dropped,dropped}));
-        MustFail(()=>ui.SelectFile(new[]{dropped+".pub"}));
-        Req(ui.FilePath.Text==dropped);
-        File.WriteAllText(dropped,key);
-        var wide=File.GetAccessControl(dropped);
+        MustFail(()=>ui.SelectFile(""));
+        MustFail(()=>ui.SelectFile(keyPath+".pub"));
+        Req(ui.FilePath.Text==keyPath);
+        File.WriteAllText(keyPath,key);
+        var wide=File.GetAccessControl(keyPath);
         wide.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),
             FileSystemRights.Read,AccessControlType.Allow));
-        File.SetAccessControl(dropped,wide);
-        Req(!Engine.CheckKeyFile(dropped));
-        var resaveMachine=blank.Copy();resaveMachine.KeyFile=dropped;
+        File.SetAccessControl(keyPath,wide);
+        Req(!Engine.CheckKeyFile(keyPath));
+        var resaveMachine=blank.Copy();resaveMachine.KeyFile=keyPath;
         var resave=new Shell.IdentityEditor(resaveMachine,true,f=>true);
         Req(!resave.FileUpdated&&resave.ByKey.IsChecked==true);
         bool accepted=false;int prompts=0;
-        var fileEditor=new Shell.IdentityEditor(blank,false,f=>{Req(f==dropped);prompts++;return accepted;});
-        fileEditor.SelectFile(new[]{dropped});
+        var fileEditor=new Shell.IdentityEditor(blank,false,f=>{Req(f==keyPath);prompts++;return accepted;});
+        fileEditor.SelectFile(keyPath);
         Req(prompts==0&&fileEditor.FileStatus.Text.Contains("权限过宽"));
         MustFail(()=>fileEditor.Apply(blank));
-        Req(prompts==1&&!Engine.CheckKeyFile(dropped)&&blank.KeyFile=="");
+        Req(prompts==1&&!Engine.CheckKeyFile(keyPath)&&blank.KeyFile=="");
         accepted=true;fileEditor.Apply(blank);
-        Req(fileEditor.FileUpdated&&prompts==2&&Engine.CheckKeyFile(dropped)&&File.ReadAllText(dropped)==key);
-        var fixedAcl=File.GetAccessControl(dropped);
+        Req(fileEditor.FileUpdated&&prompts==2&&Engine.CheckKeyFile(keyPath)&&File.ReadAllText(keyPath)==key);
+        var fixedAcl=File.GetAccessControl(keyPath);
         Req(fixedAcl.AreAccessRulesProtected&&fixedAcl.GetAccessRules(true,true,typeof(SecurityIdentifier)).Count==1);
-        Req(blank.Instances().All(x=>x.LoginMode=="key"&&x.KeyFile==dropped));
+        Req(blank.Instances().All(x=>x.LoginMode=="key"&&x.KeyFile==keyPath));
         fileEditor.Apply(blank);Req(prompts==2);
-        var again=File.GetAccessControl(dropped);
+        var again=File.GetAccessControl(keyPath);
         again.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid,null),
             FileSystemRights.Read,AccessControlType.Allow));
-        File.SetAccessControl(dropped,again);
-        resave.CheckFile(true);Req(resave.FileUpdated&&Engine.CheckKeyFile(dropped));
+        File.SetAccessControl(keyPath,again);
+        resave.CheckFile(true);Req(resave.FileUpdated&&Engine.CheckKeyFile(keyPath));
         Console.WriteLine("SSH file: validation, broad ACL, cancel, repair, recheck and protocol reuse OK");
-        ui.Manual.IsChecked=true;
-        MustFail(()=>ui.Apply(m));
-        ui.Paste(key.Replace("\n","\r\n"));
-        Req(ui.Plain.Text==""&&ui.Masked.Password.Contains("END OPENSSH"));
-        ui.Toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Req(Engine.NormalizeKey(ui.Plain.Text)==key&&ui.Masked.Password=="");
-        ui.Plain.Text=pem;ui.Mask();Req(ui.Plain.Text==""&&Engine.NormalizeKey(ui.Masked.Password)==pem);
-        ui.Paste(key);ui.Apply(m);
-        Req(m.KeyFile==""&&m.InlineKey!=""&&!m.InlineKey.Contains(body));
+        // Simulate a v2.2.1 profile. There is no new inline-key entry path.
+        m.SshAuth="key";m.KeyFile="";
+        m.ProtectedKey=Convert.ToBase64String(ProtectedData.Protect(Encoding.ASCII.GetBytes(key),
+            Encoding.ASCII.GetBytes("YunZhan/SSH/PrivateKey/v1"),DataProtectionScope.CurrentUser));
         string sealedKey=m.InlineKey;
-        var existing=new Shell.IdentityEditor(m);
-        Req(existing.Manual.IsChecked==true&&existing.Masked.Password==""&&existing.Plain.Text=="");
+        var existing=new Shell.IdentityEditor(m,true);
+        Req(existing.ByKey.IsChecked==true&&existing.FilePath.Text==""&&existing.FileStatus.Text.Contains("旧版"));
+        var switched=m.DeepCopy();
+        existing.ByPassword.IsChecked=true;existing.Apply(switched);
+        Req(!switched.HasIdentity&&switched.LoginMode=="password");
+        existing.ByKey.IsChecked=true;
         existing.Apply(m);Req(m.InlineKey==sealedKey);
         foreach(var n in m.Instances()){
             Req(n.InlineKey==sealedKey);
@@ -461,9 +460,9 @@ public class Test {
         var restored=Engine.Read(backup).Single();
         Req(restored.LoginMode=="key"&&!restored.HasIdentity);
         Req(Engine.ImportPortable(portable,"local test only").Single().LoginMode=="key");
-        existing.FromFile.IsChecked=true;existing.FilePath.Text=dropped;existing.Apply(m);
-        Req(m.KeyFile==dropped&&m.InlineKey=="");
-        existing.FilePath.Clear();MustFail(()=>existing.Apply(m));
+        existing.SelectFile(keyPath);existing.Apply(m);
+        Req(m.KeyFile==keyPath&&m.InlineKey=="");
+        existing=new Shell.IdentityEditor(m,true);existing.FilePath.Clear();MustFail(()=>existing.Apply(m));
         existing.ByPassword.IsChecked=true;existing.Apply(m);
         Req(m.Instances().All(x=>x.LoginMode=="password"&&!x.HasIdentity));
         var pwd=new Shell.IdentityEditor(m,true);Req(pwd.ByPassword.IsChecked==true);
@@ -474,12 +473,14 @@ public class Test {
             Req(args.Contains("PubkeyAuthentication=no")&&!args.Contains(" -i "));
             MustFail(()=>Engine.Connection(m,true,0,"test"));
             MustFail(()=>Engine.Connection(restored,false,0,"test"));
-            Req(Engine.Connection(blank,false,0,"test").Arguments.Contains("PreferredAuthentications=publickey"));
+            blank.Ssh=22022;
+            var keyArgs=Engine.Connection(blank,false,0,"test").Arguments;
+            Req(keyArgs.Contains("PreferredAuthentications=publickey")&&keyArgs.Contains(" -i \""+keyPath+"\"")&&
+                keyArgs.Contains(" -p 22022 root@"+blank.Host));
         }
-        ui.Clear();Req(ui.Masked.Password==""&&ui.Plain.Text=="");
         File.WriteAllText(path,"stale test file");Engine.SessionKey.Cleanup();
         Req(!File.Exists(path)&&File.Exists(Engine.StorePath));
-        Console.WriteLine("SSH identity: paste, mask, edit, file, DPAPI, ACL, cleanup and backup exclusion OK");
+        Console.WriteLine("SSH file-only input, custom SSH port, legacy DPAPI, ACL, cleanup and backup exclusion OK");
     }finally{Engine.Home=old;}
  }
  static void TestSshSecret(){
@@ -526,7 +527,25 @@ public class Test {
         b.Run(m,"inspect",x=>{},()=>changed=true);
         MustFail(()=>b.Run(m,"install",x=>{},()=>changed=true));
     }
-    foreach(var op in new[]{"batchDouble","batchConflict","batchEOF","batchSnapshotready"}){
+    Req(m.Inventory=="clear");
+    foreach(string category in new[]{"hy2","present","unknown","clear"}){
+        var entry=Machine.New();entry.Name="监控测试";entry.Host="1.1.1.1";
+        var next=Engine.Upsert(new List<Machine>(),null,entry);
+        using(var b=new Engine.Batch(()=>Fake("batchHost"+category))){
+            var reading=b.ReadHost(next[0],true,default(System.Threading.CancellationToken));
+            Req(reading!=null&&reading.Cpu==19&&reading.Units.Count==4);
+            Req(next[0].Inventory==category&&!next[0].Eligible&&!next[0].InUse);
+            MustFail(()=>b.Run(next[0],"install",x=>{},()=>changed=true));
+        }
+        var file=Path.Combine(Engine.Home,"monitor-only.v2");
+        Engine.Save(file,next);
+        var saved=Engine.Read(file).Single();
+        Req(saved.Inventory==category&&saved.Instances().All(x=>!x.InUse&&!x.Eligible));
+    }
+    using(var b=new Engine.Batch(()=>Fake("batchHostNoSample"))){
+        Req(b.ReadHost(m,true,default(System.Threading.CancellationToken))==null&&m.Inventory=="hy2");
+    }
+    foreach(var op in new[]{"batchDouble","batchConflict","batchEOF","batchSnapshotready","batchHostinvalid"}){
         using(var b=new Engine.Batch(()=>Fake(op)))MustFail(()=>b.Run(m,"inspect",x=>{},()=>changed=true));
     }
     using(var c=new System.Threading.CancellationTokenSource(400))
@@ -805,7 +824,17 @@ public class Test {
            int i=0;string line;
            while((line=input.ReadLine())!=null){
                i++;
-               if(op=="batchInspect")w.WriteLine("YZ1|inventory|clear");
+               if(op.StartsWith("batchHost")){
+                   var request=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(line);
+                   if(i>2||request.Count!=2||request["act"]!=(i==1?"inspect":"stats")||request["kind"]!="hy2")return 6;
+                   if(i==1)w.WriteLine("YZ1|inventory|"+(op=="batchHostNoSample"?"hy2":op.Substring(9)));
+                   else if(op=="batchHostNoSample")w.WriteLine("YZ1|error|unavailable");
+                   else{
+                       foreach(var k in Machine.Kinds)w.WriteLine("YZ1|unit|"+k+",inactive,-1,-1,,-1,-1");
+                       w.WriteLine("YZ1|sample|19,20,30,100,200,40,2,A");
+                   }
+               }
+               else if(op=="batchInspect")w.WriteLine("YZ1|inventory|clear");
                else if(op=="batchConflict")w.WriteLine("YZ1|error|conflict");
                else if(op=="batchDouble"){w.WriteLine("YZ1|inventory|clear");w.WriteLine("YZ1|eligible|OK");}
                else if(op=="batchWait")System.Threading.Thread.Sleep(30000);
@@ -884,11 +913,12 @@ public class Test {
    window=new Shell(true);ui=(FrameworkElement)window.Content;window.Content=null;
    Snap("home");Snap("small",925,615);
     window.ServersTest();Snap("servers");
-    window.EditTest();Snap("new");window.ManualKeyTest();Snap("manual-key");Snap("manual-small",925,610);window.PasswordModeTest();Snap("password-mode");window.Help();Snap("guide");
+    window.EditTest();Snap("new");Snap("new-small",925,610);window.PasswordModeTest();Snap("password-mode");window.Help();Snap("guide");
     window.Backup();Snap("backup");window.SpeedPage();Snap("speed");
     window.Settings();Snap("settings");
     var demo=Machine.Example();var all=demo.Instances();
-    window.Deploy(demo);Snap("choose",925,635);
+    window.MonitorOnlyTest();Snap("monitor-only");Snap("monitor-small",925,610);
+    window.Deploy(demo);Snap("choose",925,635);Req(window.UnselectedTest());
     window.RunGroup(demo,all,"install",true);Pump();
     Req(all.Count==4&&all.All(n=>n.Ready&&n.DynamicIp));
     window.Hub(demo);Snap("multi");Snap("multi-small",925,620);
@@ -913,8 +943,23 @@ public class Test {
  }
 }
 public partial class Shell {
+ internal void MonitorOnlyTest(){
+    var m=Machine.New();m.Name="东京 · 示例服务器";m.Host="192.0.2.10";m.Inventory="hy2";m.OS="Debian 13 · x86_64";
+    StoreReading(m,new Sample{At=History.Now,Boot="sample",Cpu=8,Mem=34,Disk=17,Connections=12});
+    banner="已添加服务器，当前仅监控。未改动服务器上的服务。";
+    Hub(m);
+ }
+ internal bool UnselectedTest(){
+    var queue=new Queue<DependencyObject>();queue.Enqueue(panel);int boxes=0;
+    while(queue.Count>0){
+        var item=queue.Dequeue();
+        var c=item as CheckBox;
+        if(c!=null){if(c.IsChecked==true)return false;boxes++;}
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(item);i++)queue.Enqueue(VisualTreeHelper.GetChild(item,i));
+    }
+    return boxes>=4;
+ }
  internal void PasswordModeTest(){identityEditor.ByPassword.IsChecked=true;}
- internal void ManualKeyTest(){identityEditor.Manual.IsChecked=true;}
  internal void TestFailedWrites(){
     var oldNodes=nodes;var oldPrefs=prefs;
     try{

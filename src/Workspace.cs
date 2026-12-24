@@ -98,7 +98,8 @@ public partial class Shell {
         var s=Db(m).Last(m.Id);
         var title=V(T(m.Name,17,Ink,true),Pad(T((m.Group==""?"":m.Group+"  /  ")+(m.Demo?"离线演示":m.Host)+"   "+m.OS,12,Muted),0,5));
         var tags=new WrapPanel();
-        foreach(var n in m.Instances())tags.Children.Add(Pad(Chip(n.Label+" · "+(n.Ready?"正常":n.InUse?n.State:m.Demo||n.State=="已卸载"?"未部署":"未核实"),n.Ready),0,5,6));
+        if(!m.Demo&&!m.Instances(false).Any(x=>x.InUse))tags.Children.Add(Pad(Chip("仅监控",true),0,5,6));
+        else foreach(var n in m.Instances())tags.Children.Add(Pad(Chip(n.Label+" · "+(n.Ready?"正常":n.InUse?n.State:m.Demo||n.State=="已卸载"?"未部署":"未核实"),n.Ready),0,5,6));
         var info=V(Split(Cols(new[]{1d,9},Tile("server"),Pad(title,8)),Lite("管理",()=>Hub(m),"arrow")),Pad(tags,0,10));
         if(s!=null)info.Children.Add(Pad(T("CPU  "+s.Cpu+"%      内存  "+s.Mem+"%      磁盘  "+s.Disk+"%      本月  "+SizeOf(Db(m).Total(m.Id,true)),13,Ink),0,12));
         info.Children.Add(Pad(T(Warning(m,s),12,Muted),0,9));
@@ -116,8 +117,38 @@ public partial class Shell {
         Add(Split(Pad(field,0,0,12),Btn("添加服务器",()=>Edit(null),Blue,White,40,"plus")));
         Add(rows);Add(Card(Split(Heading("离线演示","不连接主机，退出后清空所有演示记录。"),Lite("打开演示",()=>select(example),"play"))),12);
     }
+    void MonitorOnly(Machine m){
+        Add(Actions(Btn("监控与记录",()=>Monitor(m),Blue,White,40,"pulse"),
+            Lite("检查已有服务",async ()=>{
+                var copy=m.DeepCopy();
+                try{
+                    var sample=await Inspect(copy,true);
+                    var next=nodes.Select(x=>x==m?copy:x).ToList();
+                    Engine.Save(Engine.StorePath,next);nodes=next;
+                    StoreReading(copy,sample);Hub(copy);
+                }catch(OperationCanceledException){subtitle.Text="已取消服务检查。";}
+                 catch(Exception ex){Error(ex);}
+            }),Lite("编辑档案",()=>Edit(m))));
+        if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
+        var metrics=V();Add(metrics,14);
+        paint=delegate{
+            metrics.Children.Clear();
+            var s=history.Last(m.Id);
+            if(s!=null)metrics.Children.Add(Row(Stat("CPU",s.Cpu+"%"),Stat("内存",s.Mem+"%"),
+                Stat("磁盘",s.Disk+"%"),Stat("TCP 连接",s.Connections.ToString())));
+            metrics.Children.Add(Pad(T(Warning(m,s),13,Muted),0,10));
+        };
+        paint();
+        Add(Card(V(Split(T("服务器状态",17,Ink,true),Chip("仅监控",true)),
+            Pad(T(m.InventoryText,14,Ink),0,12),
+            Pad(T("这里只采集主机指标，不接管现有服务。管理原有云栈节点请恢复对应档案。",13,Muted),0,7))),16);
+        Add(Card(Split(Pad(Heading("部署协议（可选）","手动选择协议并通过预检后，仍需确认才会安装。"),0,0,12),
+            Lite("选择协议",()=>Deploy(m),"plus"))),12);
+        Add(Btn("移除档案",()=>Forget(m),White,Muted),14);
+    }
     public void Hub(Machine m){
         Page("我的服务器",m.Name,m.Demo?"离线演示  /  数据为模拟值，操作不联网":m.Host+"   ·   SSH "+m.Ssh+"   "+m.OS,m);
+        if(!m.Demo&&!m.Instances(false).Any(n=>n.InUse)){MonitorOnly(m);return;}
         var list=m.Instances();
         Add(Actions(list.Any(x=>!x.InUse)?Btn("部署协议",()=>Deploy(m),Blue,White,40,"plus"):Btn("批量管理",()=>Batch(m),Blue,White,40,"box"),Lite("网络测速",()=>Bench(m),"speed"),
             Lite("导出配置",()=>Profiles(m),"down"),Lite("监控与记录",()=>Monitor(m),"pulse")));
@@ -132,13 +163,7 @@ public partial class Shell {
                 !n.InUse?Lite("部署",()=>Deploy(m,n)):Btn("管理",()=>Manage(m,n),Blue,White,38))),White,16),9);
         }
         Add(Actions(list.Any(x=>x.InUse)&&list.Any(x=>!x.InUse)?Lite("批量管理",()=>Batch(m)):null,
-             m.Demo?Lite("重置演示",()=>{sim.Dispose();sim=new History(true);example=Machine.Example();Hub(example);}):Lite("编辑档案",()=>Edit(m)),
-             !m.Demo&&!list.Any(n=>n.InUse)?Lite("检查已有服务",async ()=>{
-                try{await Inspect(m.DeepCopy(),true);subtitle.Text="未发现已知服务冲突。部署前仍会检查各协议和端口。";}
-                catch(OperationCanceledException){subtitle.Text="已取消服务检查。";}
-                catch(Exception ex){Error(ex);}
-             }):null,
-             !m.Demo&&!list.Any(n=>n.InUse)?Btn("移除档案",()=>Forget(m),White,Muted):null),13);
+             m.Demo?Lite("重置演示",()=>{sim.Dispose();sim=new History(true);example=Machine.Example();Hub(example);}):Lite("编辑档案",()=>Edit(m))),13);
         Add(T("状态为上次核对结果。网络切换或恢复备份后，请重新检查。",12,Muted),6);
     }
     void Forget(Machine m){
@@ -245,6 +270,7 @@ public partial class Shell {
                 for(int i=0;i<values.Length;i++)bars.Children.Add(new Border{Background=B(values[i]<0?Muted:Blue),Margin=M(1),MaxWidth=36,Height=values[i]<0?5:2+80*values[i]/max,
                     VerticalAlignment=VerticalAlignment.Bottom,ToolTip=History.Local(long.Parse(data[i][0]))+"   "+(values[i]<0?"缺少连续样本":values[i].ToString("0.0"))});
                 box.Children.Add(Pad(Card(V(T("已运行 "+s.Up/86400+" 天 "+s.Up%86400/3600+" 小时    ·    最近 "+data.Count+" 条记录"+(values.Any(v=>v<0)?"    ·    灰色表示缺少连续样本":""),13,Muted),Pad(bars,0,9))),0,12));
+                if(!m.Instances(false).Any(x=>x.InUse))return;
                 var units=V(T("服务状态与今日进出流量",16,Ink,true));
                 foreach(var n in m.Instances().Where(x=>x.InUse)){
                     string kind=n.Kind,state;

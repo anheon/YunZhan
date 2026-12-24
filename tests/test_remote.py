@@ -23,7 +23,7 @@ class Remote(unittest.TestCase):
         self.m={'__name__':'test','SCRATCH':str(self.d),'io':io,'TESTLOCK':lock,'fcntl':flags}
         exec(compile(src,'fixture','exec'),self.m)
         self.original=self.m.copy()
-        self.m.update(ROOT=self.d/'managed',UNIT=self.d/'unit',oscheck=lambda:('x86_64',444,4000),
+        self.m.update(ROOT=self.d/'managed',UNIT=self.d/'unit',oscheck=lambda readonly=False:('x86_64',444,4000),
             clean_host=lambda *a:'filter',active=False,healthy=lambda data:self.healthy,call=self.fake,
             out=lambda *a:'inactive' if '--property=ActiveState' in a else '',udp=lambda p:'',isup=lambda:False,certificate=lambda:'a'*64)
         self.m['PACKAGES']['x86_64']=('amd64',hashlib.sha256(b'MOCK').hexdigest())
@@ -264,7 +264,8 @@ class Remote(unittest.TestCase):
         self.assertIn('inventory|clear',self.runstep('inspect'))
         for path in (self.d/'yunzhan-wg',self.d/'yunzhan-anytls.service',self.d/'yunzhan-hy2'):
             path.write_text('preserve')
-            for op in ('inspect','check','install'):
+            self.assertIn('inventory|'+('hy2' if path.name.endswith('hy2') else 'present'),self.runstep('inspect'))
+            for op in ('check','install'):
                 with self.subTest(op=op,path=path.name), self.assertRaisesRegex(self.m['Failure'],'已有云栈'):
                     self.runstep(op)
             self.assertEqual(path.read_text(),'preserve')
@@ -286,7 +287,8 @@ class Remote(unittest.TestCase):
         self.assertFalse(self.m['ROOT'].exists())
         self.assertNotIn('systemctl',self.calls)
 
-    def test_new_host_rejects_existing_services(self):
+    def test_monitor_existing_services_but_reject_deployment(self):
+        self.m['clean_host']=self.original['clean_host']
         for marker,value in [('list-unit-files','hysteria-server.service disabled'),
                              ('list-units','yunzhan-vless.service loaded inactive dead'),
                              ('list-units','mihomo.service loaded active running'),
@@ -294,21 +296,42 @@ class Remote(unittest.TestCase):
                              ('ruleset','comment "yz-anytls-123"'),
                              ('ss','tcp LISTEN 0 16 0.0.0.0:443 *:* users:(("xray",pid=777,fd=3))')]:
             self.m['out']=lambda *args:value if marker in args else ''
-            with self.subTest(marker=marker),self.assertRaises(self.m['Failure']):
-                self.runstep('inspect')
+            with self.subTest(marker=marker):
+                self.assertIn('inventory|'+('hy2' if 'hysteria' in value else 'present'),self.runstep('inspect'))
+                for op in ('check','install'):
+                    with self.assertRaises(self.m['ServiceConflict']):self.runstep(op)
+        self.assertFalse(self.calls)
+        self.assertFalse(list(self.d.iterdir()))
+
+    def test_existing_hy2_allows_monitoring_without_host_writes(self):
+        self.m['TESTLOCK'].open=lambda *a:self.fail('unexpected lock')
+        self.m['manage']=lambda *a:self.fail('unexpected protocol operation')
+        self.m['out']=lambda *args:'jp-hy2.service loaded active running' if 'list-units' in args else ''
+        flags=[]
+        def platform_check(readonly):
+            flags.append(readonly)
+            return ('x86_64',444,4000)
+        self.m['oscheck']=platform_check
+        self.m['monitor']=lambda:self.m['say']('sample','ok')
+        frames=b'{"act":"inspect","kind":"hy2"}\n{"act":"stats","kind":"hy2"}\n'
+        with contextlib.redirect_stdout(io.StringIO()) as output:self.m['batch'](io.BytesIO(frames))
+        self.assertEqual(output.getvalue().splitlines(),['YZ1|inventory|hy2','YZ1|end|1','YZ1|sample|ok','YZ1|end|2'])
+        self.assertEqual(flags,[True,True])
         self.assertFalse(self.calls)
         self.assertFalse(list(self.d.iterdir()))
 
     def test_inspection_does_not_trust_sibling_exclusions(self):
         self.m['sibling_tables'].add('yz_wg')
         self.m['out']=lambda *args:'yunzhan-wg.service disabled' if 'list-unit-files' in args else ''
-        with self.assertRaises(self.m['Failure']):self.runstep('inspect')
+        self.assertIn('inventory|present',self.runstep('inspect'))
         self.assertFalse(self.calls)
 
     def test_inspection_cannot_ignore_failed_inventory(self):
         def unavailable(*args):raise self.m['Failure']('unavailable')
         self.m['out']=unavailable
-        with self.assertRaisesRegex(self.m['Failure'],'unavailable'):self.runstep('inspect')
+        self.assertIn('inventory|unknown',self.runstep('inspect'))
+        self.m['clean_host']=self.original['clean_host']
+        with self.assertRaisesRegex(self.m['Failure'],'unavailable'):self.runstep('check')
         self.assertFalse(self.calls)
 
     def test_readonly(self):

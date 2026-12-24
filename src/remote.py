@@ -44,7 +44,7 @@ def out(*args):
 def valid(data):
     need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
     need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect'],'未知操作')
-    if data['act']=='inspect':return
+    if data['act'] in ('inspect','stats'):return
     need(type(data['port']) is int and 1024<=data['port']<=65535,'服务端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
     if data['act']=='install':
@@ -109,7 +109,7 @@ def stable_state(service):
     state=out('systemctl','show','--property=ActiveState','--value',service)
     need(state in ('active','inactive','failed'),'无法确认服务状态或状态正在切换，请稍后再试：'+service)
     return state
-def oscheck():
+def oscheck(readonly=False):
     info=dict(l.split('=',1) for l in Path('/etc/os-release').read_text().splitlines() if '=' in l)
     system=info.get('ID','').strip('"')
     version=info.get('VERSION_ID','').strip('"')
@@ -119,12 +119,13 @@ def oscheck():
     need(os.geteuid()==0,'需要能通过 SSH 登录的 root 管理账号')
     need(Path('/run/systemd/system').is_dir(),'此主机没有运行 systemd')
     need(sys.version_info>=(3,11),'需要 Python 3.11 或以上版本')
-    missing=[s for s in ('systemctl','ss','ip','openssl','nft','curl','tar','bash') if not shutil.which(s)]
+    tools=('systemctl','ss') if readonly else ('systemctl','ss','ip','openssl','nft','curl','tar','bash')
+    missing=[s for s in tools if not shutil.which(s)]
     if missing==['nft']:
         raise Failure('缺少 nft。请先在此 Debian 主机安装 nftables 软件包，再检查。无需启用 nftables 自启。')
     need(not missing,'请先准备这些系统工具：'+', '.join(missing))
-    need(Path('/opt').is_dir(),'需要服务器提供 /opt 安装目录')
-    free=int(shutil.disk_usage('/opt').free/2**20)
+    if not readonly:need(Path('/opt').is_dir(),'需要服务器提供 /opt 安装目录')
+    free=int(shutil.disk_usage('/opt' if Path('/opt').is_dir() else '/').free/2**20)
     ram=int(re.search(r'MemAvailable:\s+(\d+)',Path('/proc/meminfo').read_text()).group(1))//1024
     say('capacity',f'可用内存 {ram} MB · 可用磁盘 {free} MB')
     return arch,ram,free
@@ -190,6 +191,14 @@ def service_inventory():
         if fields[1:3]!=['not-found','inactive']:rows.append(line)
     return rows
 
+class ServiceConflict(Failure):
+    def __init__(self,message,category='present'):
+        super().__init__(message)
+        self.category=category
+
+def require_clear(ok,message,category='present'):
+    if not ok:raise ServiceConflict(message,category)
+
 def guard_services(pids):
     # Only siblings authenticated by siblings() may be excluded. Also catch
     # stopped units, orphaned directories and rules left under another protocol.
@@ -197,26 +206,27 @@ def guard_services(pids):
         if 'yz_'+kind in sibling_tables:continue
         root=ROOT.parent/('yunzhan-'+kind)
         unit=UNIT.parent/('yunzhan-'+kind+'.service')
-        need(not os.path.lexists(root) and not os.path.lexists(unit),
-             '发现已有云栈服务或残留（'+kind+'）。请使用原档案或恢复备份，未改动服务器。')
+        require_clear(not os.path.lexists(root) and not os.path.lexists(unit),
+             '发现已有云栈服务或残留（'+kind+'）。请使用原档案或恢复备份，未改动服务器。', 'hy2' if kind=='hy2' else 'present')
     names='\n'.join(row for row in service_inventory() if not any(row.split()[:1]==['yunzhan-'+k[3:]+'.service'] for k in sibling_tables))
     match=re.search(r'(?im)^[^\s]*(sing-box|hysteria|xray|v2ray|shadowsocks|mihomo|anytls|tuic|ssserver|jp-hy2|jp-ss-download|yunzhan-(?:hy2|wg|anytls|vless)|wg-quick@[^.\s]+)\S*\.service\b',names)
     if match:
         unit=re.sub(r'[^a-zA-Z0-9_.@-]','?',match.group())[:100]
-        raise Failure('检测到其他代理或隧道服务（'+unit+'），已停止自动部署')
-    need(not out('ip','-o','link','show','type','wireguard'),'已有 WireGuard 接口，拒绝更改')
-    need(not any(re.search(r'^\s*\S+\s+\S+\s+\S+\s+\S+\s+.*?"(sing-box|ssserver|xray|v2ray|hysteria2?|mihomo|anytls|tuic)"',i,re.I) for i in out('ss','-Hlntup').splitlines()
+        category='hy2' if re.search('hy2|hysteria',unit,re.I) else 'present'
+        raise ServiceConflict('检测到其他代理或隧道服务（'+unit+'），无法部署新协议。',category)
+    require_clear(not out('ip','-o','link','show','type','wireguard'),'已有 WireGuard 接口，拒绝更改')
+    require_clear(not any(re.search(r'^\s*\S+\s+\S+\s+\S+\s+\S+\s+.*?"(sing-box|ssserver|xray|v2ray|hysteria2?|mihomo|anytls|tuic)"',i,re.I) for i in out('ss','-Hlntup').splitlines()
         if not (pids and re.findall(r'\bpid=(\d+)',i) and set(re.findall(r'\bpid=(\d+)',i))<=pids)),'已有代理进程在监听，拒绝更改')
-    need(not any(Path(p).exists() for p in ('/opt/jp-hy2','/opt/jp-ss-download','/etc/sing-box/config.json','/etc/wireguard/wg0.conf','/etc/hysteria/config.yaml','/etc/hysteria/config.yml','/usr/local/etc/xray/config.json','/etc/xray/config.json')),'主机已有其他代理配置，已停止')
+    require_clear(not any(Path(p).exists() for p in ('/opt/jp-hy2','/opt/jp-ss-download','/etc/sing-box/config.json','/etc/wireguard/wg0.conf','/etc/hysteria/config.yaml','/etc/hysteria/config.yml','/usr/local/etc/xray/config.json','/etc/xray/config.json')),'主机已有其他代理配置，已停止')
     known={line.split()[0] for line in names.splitlines() if line.strip()}
     for s in ['ufw','firewalld','netfilter-persistent','docker','fail2ban']:
         if s+'.service' in known:
-            need(stable_state(s+'.service')!='active','需要手工兼容已有的服务：'+s)
+            require_clear(stable_state(s+'.service')!='active','需要手工兼容已有的服务：'+s)
     tables=out('nft','list','tables')
     rules=out('nft','list','ruleset')
     for kind in KINDS:
         if 'yz_'+kind not in sibling_tables:
-            need('yz_'+kind not in tables and 'yz-'+kind+'-' not in rules,'检测到同名防火墙项，拒绝接管')
+            require_clear('yz_'+kind not in tables and 'yz-'+kind+'-' not in rules,'检测到同名防火墙项，拒绝接管')
 
 def clean_host(port,ram=None,free=None):
     if ram is not None:need(ram>=155 and free>=300,'至少需要 155 MB 可用内存和 300 MB 可用磁盘')
@@ -765,14 +775,22 @@ def main(data):
     peer=str(ipaddress.IPv4Address(os.environ['SSH_CONNECTION'].split()[0]))
     need(ipaddress.ip_address(peer).is_global,'仅支持经公网 IPv4 直连 SSH')
     target='dynamic' if data.get('access')=='dynamic' else peer
-    arch,ram,free=oscheck()
+    arch,ram,free=oscheck(data['act'] in ('inspect','stats'))
     if data['act']=='stats':
         monitor()
         return
     if data['act']=='inspect':
         sibling_tables.clear()
-        guard_services(set())
-        say('inventory','clear')
+        # Only the read-only inventory converts conflicts to observations.
+        # The check/install paths still fail closed in clean_host.
+        try:
+            guard_services(set())
+            result='clear'
+        except ServiceConflict as conflict:
+            result=conflict.category
+        except (Failure,OSError):
+            result='unknown'
+        say('inventory',result)
         return
     lock=None
     lock_path=Path('/run/lock/yunzhan-hy2.lock')
@@ -857,7 +875,7 @@ def monitor():
         return sum(fields),fields[3]+fields[4]
     start,idle=cpu()
     mem=dict(re.findall(r'^(MemTotal|MemAvailable): +([0-9]+)',Path('/proc/meminfo').read_text(),re.M))
-    disk=shutil.disk_usage('/opt')
+    disk=shutil.disk_usage('/opt' if Path('/opt').is_dir() else '/')
     interfaces=[line.split(':')[1].split() for line in Path('/proc/net/dev').read_text().splitlines()
                 if ':' in line and line.split(':')[0].strip()!='lo']
     uptime=int(float(Path('/proc/uptime').read_text().split()[0]))

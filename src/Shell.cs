@@ -123,8 +123,6 @@ public partial class Shell:Window {
    </ControlTemplate.Triggers></ControlTemplate>");
    if(!preview)Engine.SessionKey.Cleanup();
    Init(preview);
-   Deactivated+=delegate{if(identityEditor!=null)identityEditor.Mask();};
-   Closed+=delegate{if(identityEditor!=null)identityEditor.Clear();};
    if(!preview)InitUpdates();
    TitleWindow();
    nodes=preview?new List<Machine>():LoadNodes();
@@ -133,7 +131,7 @@ public partial class Shell:Window {
    var brand=Pad(H(Brand(),Pad(V(T("云栈",23,White,true),T("VPS  ASSISTANT",10,"#93B2E1",true)),12)),23,27,0,33);
    DockPanel.SetDock(brand,Dock.Top);sidebar.Children.Add(brand);
    var lockInfo=Pad(V(Pad(T("本地保险箱",13,"#DEE9FF",true),0,0,0,6),T("Windows 账号加密",11,"#94ADD0")),10,0);
-   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.2.1",10,"#7894BD",true),0,22)),23,10,0,24);
+   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.2.3",10,"#7894BD",true),0,22)),23,10,0,24);
    DockPanel.SetDock(foot,Dock.Bottom);sidebar.Children.Add(foot);
    nav=new StackPanel{Margin=M(14,0,14)};sidebar.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
    main=new Border{Background=B(Gray)};Grid.SetColumn(main,1);frame.Children.Add(main);
@@ -156,7 +154,7 @@ public partial class Shell:Window {
  }
  bool demoPage;
  void Page(string section,string title,string sub,Machine context=null){
-   if(identityEditor!=null){identityEditor.Clear();identityEditor=null;}
+   identityEditor=null;
    updateView=null;
    demoPage=context!=null&&context.Demo;
    ReleaseMonitor();watching=null;paint=null;active=section;nav.Children.Clear();
@@ -187,7 +185,7 @@ public partial class Shell:Window {
    var art=(Viewbox)Art();art.Width=397;art.Opacity=.98;hero.Children.Add(art);
    hero.SizeChanged+=delegate{art.Width=Math.Min(397,Math.Max(245,hero.ActualWidth-310));};
    var badge=H(new Ellipse{Width=6,Height=6,Fill=B("#73F3E5")},Pad(T("HY2    /    WireGuard    /    VLESS    /    AnyTLS",12,"#D4F6FF",true),8));
-   var heroText=V(badge,Pad(T("从一台 VPS 开始",29,White,true),0,10),Pad(T("选择协议，检查连接，按需导出配置。",14,"#E4F0FF"),0,6),
+   var heroText=V(badge,Pad(T("从一台 VPS 开始",29,White,true),0,10),Pad(T("添加服务器查看监控，按需部署协议。",14,"#E4F0FF"),0,6),
       Pad(H(Btn("添加服务器",()=>Edit(null),White,"#1A54DB",40,"plus"),Pad(Btn("离线演示",()=>Hub(example),"#364FBD",White,40,"play"),12)),0,20));
    heroText.VerticalAlignment=VerticalAlignment.Center;heroText.HorizontalAlignment=HorizontalAlignment.Left;
    hero.Children.Add(Pad(heroText,29));
@@ -195,7 +193,7 @@ public partial class Shell:Window {
    Add(outer);
    Add(Split(H(T("我的服务器",18,Ink,true),Pad(Chip(nodes.Count.ToString()),9)),Btn("全部服务器",Servers,Gray,Blue,32,"arrow")),20);
    {
-      var row=Split(H(Tile("server",Muted,"#EFF4FB",46),Pad(V(T("还没有添加服务器",15,Ink,true),Pad(T("建议先体验离线部署，再为新服务器创建档案。",13,Muted),0,6)),15)),Lite("准备清单",Help,"guide"));
+      var row=Split(H(Tile("server",Muted,"#EFF4FB",46),Pad(V(T("还没有添加服务器",15,Ink,true),Pad(T("添加服务器即可查看监控，无需部署协议。",13,Muted),0,6)),15)),Lite("准备清单",Help,"guide"));
       Add(Card(row,White,21),10);
    }
    Add(T("常用工具",18,Ink,true),22);
@@ -218,13 +216,13 @@ public partial class Shell:Window {
  void Edit(Machine existing){
     var m=existing==null?Machine.New():existing.DeepCopy();
     Page("我的服务器",existing==null?"添加服务器":"编辑档案",existing==null?
-        "保存前通过 SSH 只读检查已有服务。检查不会安装、停止或接管服务。":"更换地址时重新检查已有服务，修改登录设置时先验证连接。");
+        "通过 SSH 只读检查并采集主机指标。已有服务不影响添加，不会安装、停止或接管服务。":"更换地址时重新检查已有服务，修改登录设置时先验证连接。");
     var name=Field(m.Name,42);var address=Field(m.Host,15);var ssh=Field(m.Ssh.ToString(),5);
     var identity=identityEditor=new IdentityEditor(m,existing!=null,path=>Ask("修复 SSH 私钥权限",
         "以下文件允许其他账号访问。\n\n"+path+"\n\n将禁用权限继承，只授予当前 Windows 账号完全控制。其他账号将失去访问权限。文件内容和所在文件夹保持不变。\n\n确认修复并继续？"));
     if(m.Instances(false).Any(x=>x.InUse)){address.IsReadOnly=true;}
     var aws=new CheckBox{Content="AWS Lightsail Debian（admin 登录，使用免密 sudo）",IsChecked=m.Lightsail,FontSize=14,Foreground=B(Ink)};
-    var form=V(Heading("服务器信息","仅用于自己管理的专用 Debian 12 / 13 公网主机。请勿使用承载业务的服务器。"),
+    var form=V(Heading("服务器信息","可添加你有权管理的 Debian 12 / 13 公网主机。添加后默认仅监控。"),
        Pad(Cols(new[]{2d,2,1},Pad(Labeled("名称",name),0,0,9),Pad(Labeled("公网 IPv4",address),9,0,9),Pad(Labeled("SSH 端口",ssh),9)),0,18),
 
        Pad(identity.View,0,18),
@@ -244,17 +242,18 @@ public partial class Shell:Window {
        bool loginChanged=added||existing.Ssh!=m.Ssh||existing.Lightsail!=m.Lightsail||
            existing.LoginMode!=m.LoginMode||existing.KeyFile!=m.KeyFile||existing.InlineKey!=m.InlineKey||
            (!String.IsNullOrEmpty(m.KeyFile)&&identity.FileUpdated);
-       if(loginChanged)await Inspect(next[0],added);
+       var sample=loginChanged?await Inspect(next[0],added):null;
        Engine.Snapshot(nodes);Engine.Save(Engine.StorePath,next);nodes=next;
        history.Log(next[0].Id,existing==null?"添加服务器":"编辑服务器");
        problems.Remove(next[0].Id);
-       if(added)banner="只读检查未发现已知服务冲突，档案已保存。部署前会再次检查。";
+       if(loginChanged)StoreReading(next[0],sample);
+       if(added)banner="已添加服务器，当前仅监控。未改动服务器上的服务。";
        Hub(next[0]);
       }catch(OperationCanceledException){subtitle.Text="已取消，未保存改动。";}
        catch(Exception ex){Error(ex);}
     },Blue,White,43,"check");
     Add(H(submit,Pad(Lite("取消",()=>{if(existing!=null)Hub(existing);else Home();}),12)),20);
-    Add(Tip("部署需要 root 权限、Python 3、OpenSSL、curl 和 nftables。默认仅允许当前 SSH 来源。云防火墙需另行配置。"),16);
+    Add(Tip("监控使用 SSH、Python 3.11+、systemd 和 ss。只有手动选择协议并确认部署后，云栈才会安装服务。"),16);
  }
  public void SpeedPage(){Bench(null);}
  public void Backup(){Vault();}
@@ -273,26 +272,31 @@ public partial class Shell:Window {
     if(reading==null)return;
     frame.Children.Remove(progress);progress=null;reading.Dispose();reading=null;
  }
- async Task Inspect(Machine candidate,bool inventory){
+ void StoreReading(Machine m,Sample sample){
+    if(sample==null){problems[m.Id]="主机已连接，暂未取得监控数据，请手动刷新。";return;}
+    try{history.Record(m.Id,sample);problems.Remove(m.Id);}
+    catch(Exception){problems[m.Id]="监控数据未能写入本机历史库，请手动刷新。";}
+ }
+ async Task<Sample> Inspect(Machine candidate,bool inventory){
     Busy(true);
     try{
         var cancel=ReadProgress(inventory?"正在连接 SSH，检查已有服务…":"正在验证 SSH 登录…");
-        await Task.Run(()=>{
-           using(var session=new Engine.Batch())
-             session.Run(candidate,inventory?"inspect":"stats",x=>{},null,cancel:cancel);
+        var sample=await Task.Run(()=>{
+           using(var session=new Engine.Batch())return session.ReadHost(candidate,inventory,cancel);
         });
         cancel.ThrowIfCancellationRequested();
+        return sample;
     }finally{EndRead();Busy(false);}
  }
  void Busy(bool value){
     busy=value;nav.IsEnabled=!value;main.IsEnabled=!value;
  }
  public void Help(){
-    Page("使用指南","使用指南","云栈 2.2.1   /   Windows x64");
-    Add(Card(V(Heading("四协议入门","检查并保存 → 选择协议 → 检查并确认 → 测速与导出"),
+    Page("使用指南","使用指南","云栈 2.2.3   /   Windows x64");
+    Add(Card(V(Heading("四协议入门","添加后即可监控。如需部署，请手动选择协议并确认。"),
       Item("1","自由组合","HY2 与 WireGuard 使用 UDP。VLESS 与 AnyTLS 使用 TCP。VLESS 需要获授权的 TLS 1.3 站点。"),
-      Item("2","查看运行情况","在服务器详情选择监控。未开启自动采集时，只在点击刷新后连接主机。"),
-      Item("3","迁移与备份","在数据中心中保存本机备份或密码迁移包。文件和手动输入的 SSH 私钥都需另行保管。"))));
+      Item("2","查看运行情况","在服务器详情选择监控。添加时采集首个样本，之后可手动刷新或开启自动监控。"),
+      Item("3","迁移与备份","在数据中心中保存本机备份或密码迁移包。请另行保管 SSH 私钥文件。"))));
     Add(Card(V(Heading("开源许可与源码","© 2026 YunZhan contributors  ·  AGPL-3.0-only  ·  本软件不提供担保。可按许可证条款修改和再分发。"),
       Pad(H(Lite("查看许可",()=>Process.Start("https://www.gnu.org/licenses/agpl-3.0.html")),
         Pad(Lite("定位源码包",()=>{
@@ -302,7 +306,7 @@ public partial class Shell:Window {
         }),12)),0,14))));
     Add(Card(V(Heading("首次使用","先在首页总览试用离线演示。真实部署仅面向自己有权管理的干净主机。"),
       Item("1","准备主机","推荐全新 Debian 12 / 13，需有公网 IPv4、systemd、Python 3.11+、curl、tar、ip、nft、ss 与 OpenSSL。Lightsail Debian 请勾选 admin 登录并选择区域私钥，其他主机使用 root。"),
-      Item("2","保存档案并检查","输入地址和端口，可选择私钥文件或手动输入完整私钥。首次连接时核对 SSH 指纹。保存前检查已有服务，发现冲突请使用原档案或恢复备份。"),
+      Item("2","保存档案并检查","填写地址和端口，选择 SSH 私钥文件或账号密码登录。首次连接时核对 SSH 指纹。已有服务不会阻止添加。管理原有云栈服务请使用原档案或恢复备份。"),
       Item("3","确认部署","服务端从官方 GitHub 下载固定版本 sing-box 并校验 SHA-256。检查失败不会替换已有服务。请按访问模式核对云防火墙的入站范围。"),
       Item("4","使用配置","导出 YAML 并在 Clash Verge 订阅页作为本地文件导入。选择这个订阅和规则模式。不要覆盖旧订阅，配置文件含节点密码。"))),16);
     Add(Card(V(Heading("排查与清理","先检查防火墙、安全组和当前公网 IPv4 是否发生变化。"),
