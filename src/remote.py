@@ -43,8 +43,8 @@ def out(*args):
     return call(*args).stdout.decode('utf-8','replace').strip()
 def valid(data):
     need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
-    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node'],'未知操作')
-    if data['act'] in ('inspect','stats','import-node'):return
+    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node','supervise'],'未知操作')
+    if data['act'] in ('inspect','stats','import-node','supervise'):return
     need(type(data['port']) is int and 1024<=data['port']<=65535,'服务端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
     if data['act']=='install':
@@ -734,8 +734,24 @@ def repair(data,peer):
     firewall=ROOT/'firewall'
     oldfw=firewall.read_bytes()
     mode='isolated' if ('add rule ip '+TABLE+' inbound').encode() in oldfw else 'filter'
-    switching=(previous=='dynamic')!=(peer=='dynamic')
-    nextfw=fwtext(data['port'],mode,PREFIX+data['id'][:12],peer=='dynamic').encode() if switching else oldfw
+    port=data.get('newPort') or data['port']
+    rotated=data.get('newKey','')
+    changing=port!=data['port'] or bool(rotated)
+    if changing:
+        need(KIND in ('hy2','anytls','vless') and type(port) is int and 1024<=port<=65535 and port!=int(os.environ['SSH_CONNECTION'].split()[3]),'不能更改该端口或协议')
+        if port!=data['port']:
+            need(not out('ss','-Hlnut','sport','=',':'+str(port)),'目标端口已在使用')
+        inbound=new['inbounds'][0]
+        need(inbound['listen_port']==data['port'] and len(inbound['users'])==1,'原端口或用户数量不符')
+        inbound['listen_port']=port
+        if rotated:
+            need(re.fullmatch('[a-f0-9]{64}',rotated),'新凭据格式无效')
+            if KIND=='vless':
+                inbound['users'][0]['uuid']=str(uuid.UUID(rotated[:32]))
+                inbound['tls']['reality']['short_id']=[rotated[32:48]]
+            else:inbound['users'][0]['password']=rotated
+    switching=(previous=='dynamic')!=(peer=='dynamic') or port!=data['port']
+    nextfw=fwtext(port,mode,PREFIX+data['id'][:12],peer=='dynamic').encode() if switching else oldfw
     rules=new['route']['rules']
     prior=source_rule(previous)
     need(rules[:len(prior)]==prior and not any('source_ip_cidr' in r for r in rules[len(prior):]),'原来源规则无法确认，未修改')
@@ -743,6 +759,8 @@ def repair(data,peer):
     if switching:call('bash','-n',stdin=nextfw)
     proposed=json.dumps(new).encode()
     fresh=json.loads(owner_old)
+    fresh['port']=port
+    if rotated:fresh['check']=sha(rotated.encode())
     expected=fresh['files'].copy()
     need(sha(old)==expected['config.json'] and sha(prev)==expected['peer'] and sha(oldfw)==expected['firewall'] and sha(oldfw)==fresh['fw'],'配置已变化，暂停修复')
     def unchanged():
@@ -781,7 +799,7 @@ def repair(data,peer):
             unchanged()
             starting=True
             call('systemctl','start',SERVICE)
-            need(healthy(data),'重启后未正常监听')
+            need(healthy(dict(data,port=port)),'重启后未正常监听')
             fp=certificate()
             need(fp==data['pin'],'修复期间证书已变化，已暂停操作')
             # Derive and verify the public key while the old manifest and
@@ -929,6 +947,261 @@ def import_node(data):
     except Exception:raise Failure('无法解析该配置。请核对来源或改用分享链接。') from None
     print('YZ1|node|'+blob,flush=True)
 
+# In-place management is independent from the ownership manifest for fresh installs.
+# Only these reviewed standalone layouts are writable. Neither service paths nor
+# executable commands can be supplied by the caller. Discovery never calls this path.
+STANDALONE={
+ 'jp-hy2':('hy2','udp','fa08b2173369e4e1e1d1dfaba2dc632dbcbbd2a130c1d6c6360c21cd8b423118',
+           'b976753fcc26cdb4a919961eed584333d8335ad9a4e3b8be7d202586128ba878'),
+ 'jp-ss-download':('ss','tcp','55146bc368d45d844265f73ff1ce36692de5c12f305a05201ad1f432aee5c93f',
+                   '177e1bf2589c99b322549b698a470f6098529b6ac6921b4a90944b747940d858')}
+def standalone_fields(key,cfg,fw,folder):
+    kind,net,_,expected=STANDALONE[key]
+    need(len(cfg['inbounds'])==1,'只支持独立单入口服务')
+    entry=cfg['inbounds'][0]
+    port=entry['listen_port']
+    need(type(port)==int and 1024<=port<=65535 and entry['listen']=='0.0.0.0','监听不兼容')
+    rules=cfg['route']['rules']
+    source='dynamic'
+    if rules and 'source_ip_cidr' in rules[0]:
+        source=str(ipaddress.IPv4Interface(rules[0]['source_ip_cidr'][0]).ip)
+        need(ipaddress.IPv4Address(source).is_global,'来源不是公网地址')
+    prefix=[] if source=='dynamic' else [dict(source_ip_cidr=[source+'/32'],invert=True,action='reject')]
+    need(rules[:len(prefix)]==prefix and not any('source_ip_cidr' in r for r in rules[len(prefix):]),'来源规则不匹配')
+    scope='meta nfproto ipv4' if source=='dynamic' else 'ip saddr '+source
+    pattern=scope+' '+net+' dport '+str(port)
+    normal=fw.replace(pattern,'@SRC@ '+net+' dport @PORT@')
+    need(sha(normal.encode())==expected,'防火墙脚本与已知模板不符，已停止')
+    if kind=='hy2':
+        need(len(entry['users'])==1 and entry['tls'].get('certificate') and entry['tls'].get('key'),'需单个用户及内嵌证书')
+        fields=node_fields(cfg,kind,'',folder)
+        need(fields.get('Pin'),'未找到证书指纹')
+        fields['Sni']='jp-hy2.invalid'
+    else:
+        need(entry['type']=='shadowsocks' and entry['method']=='2022-blake3-aes-128-gcm' and entry['network']=='tcp'
+             and len(base64.b64decode(entry['password'],validate=True))==16,'不支持该 Shadowsocks 配置')
+        fields=dict(Kind='ss',Port=port,Secret=entry['password'])
+    return fields,source,pattern
+
+def standalone_files(folder,unit,key):
+    need(folder.is_dir() and folder.resolve()==folder and unit.resolve()==unit and
+         set(p.name for p in folder.iterdir())=={'sing-box','config.json','fw'},'目录不匹配，保持原状')
+    for p in [folder.parent,folder,unit.parent,unit,*folder.iterdir()]:
+        st=p.lstat()
+        need(protected_core(st) and (stat.S_ISDIR(st.st_mode) if p in (folder.parent,folder,unit.parent)
+             else stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<=160000000),'文件权限或链接异常')
+    need(unit.stat().st_size<=8192 and sha(unit.read_bytes())==STANDALONE[key][2],'服务文件不匹配')
+    need(not (folder/'config.json').stat().st_mode&0o077,'服务配置权限过宽')
+    return {p.name:sha(p.read_bytes()) for p in [unit,folder/'config.json',folder/'fw',folder/'sing-box']}
+
+def standalone_health(key,port,running):
+    # Type=exec and simple services can report active before binding the port.
+    for i in range(13):
+        try:return standalone_state(key,port,running)
+        except Failure:
+            if i==12:raise
+            time.sleep(.4)
+
+def standalone_state(key,port,running):
+    svc=key+'.service'
+    net=STANDALONE[key][1]
+    need(stable_state(svc)==('active' if running else 'inactive'),'服务状态异常')
+    rows=out('ss','-Hlunp' if net=='udp' else '-Hltnp','sport','=',':'+str(port)).splitlines()
+    rules=[r for r in out('nft','list','chain','inet','filter','input').splitlines() if 'comment "'+key+'"' in r]
+    if running:
+        pid=out('systemctl','show','--property=MainPID','--value',svc)
+        need(re.fullmatch('[1-9][0-9]*',pid) and rows and all(set(re.findall(r'\bpid=(\d+)\b',r))=={pid} for r in rows)
+             and len(rules)==1 and net+' dport '+str(port)+' ' in rules[0],'监听进程或防火墙规则不匹配')
+    else:need(not rows and not rules,'停止后端口或规则仍在使用')
+
+def standalone(data,peer,arch):
+    key=data.get('source')
+    action=data.get('operation')
+    need(key in STANDALONE and action in ('adopt','check','start','stop','restart','configure','restore','upgrade','remove'),'不支持此服务或操作')
+    kind,net,_,_=STANDALONE[key]
+    svc=key+'.service'
+    folder=Path('/opt')/key
+    unit=Path('/etc/systemd/system')/svc
+    config,helper,binary=[folder/p for p in ('config.json','fw','sing-box')]
+    def identity():
+        for field,value in [('FragmentPath',str(unit)),('DropInPaths',''),('NeedDaemonReload','no')]:
+            need(out('systemctl','show','--property='+field,'--value',svc)==value,'服务单元存在外部变更')
+        return standalone_files(folder,unit,key)
+    def seal(files):return sha(json.dumps([key,files],sort_keys=True).encode())
+    files=identity()
+    previous_seal=seal(files)
+    need(action=='adopt' and not data.get('seal') or data.get('seal')==seal(files),'服务文件已变化，请核实后解除并重新监管')
+    cfg=json.loads(node_file(config))
+    fw=node_file(helper)
+    fields,source,pattern=standalone_fields(key,cfg,fw,folder)
+    port=fields['Port']
+    was=stable_state(svc)=='active'
+    if was:
+        pid=out('systemctl','show','--property=MainPID','--value',svc)
+        need(re.fullmatch('[1-9][0-9]*',pid) and Path('/proc',pid,'exe').samefile(binary),'实际运行内核与目录不匹配')
+    standalone_health(key,port,was)
+    def result(active,backup=''):
+        record=dict(Source=key,Seal=seal(files),Dynamic=source=='dynamic',Running=active,Node=fields,Backup=backup,BackupSeal=previous_seal if backup else '')
+        encoded=base64.b64encode(json.dumps(record).encode()).decode()
+        need(len(encoded)<=4096,'服务回执过大')
+        print('YZ1|node|'+encoded,flush=True)
+    def unchanged():
+        need(identity()==files,'操作期间文件已变化，已暂停')
+    unchanged()
+    if action=='check':return result(was)
+    if action=='configure':
+        p=data.get('newPort')
+        need(type(p) is int and 1024<=p<=65535 and p!=int(os.environ['SSH_CONNECTION'].split()[3]),'端口无效或与 SSH 冲突')
+        if p!=port:need(not out('ss','-Hlnut','sport','=',':'+str(p)),'目标端口已在使用')
+    if action in ('start','stop','restart'):
+        if action!='stop':need(source in ('dynamic',peer),'请先更新固定来源')
+        try:
+            call('systemctl',action,svc)
+            standalone_health(key,port,action!='stop')
+            unchanged()
+        except BaseException:
+            unchanged()
+            call('systemctl','start' if was else 'stop',svc)
+            raise
+        return result(action!='stop')
+    if action=='upgrade':
+        current=core_version(binary)
+        if current==VERSION:return result(was)
+        need(tuple(map(int,current.split('.')))<tuple(map(int,VERSION.split('.'))),'禁止降级内核')
+    # Check both filesystems before allocating anything. Stage files and their
+    # rollback copies can share the same disk with the private server backup.
+    reserve=sum(p.stat().st_size for p in (unit,helper,config,binary))+8*1024**2
+    extra={'upgrade':260*1024**2,'restore':2*reserve,'configure':8*1024**2}.get(action,0)
+    same=Path('/root').stat().st_dev==folder.parent.stat().st_dev
+    need(shutil.disk_usage('/root').free>=reserve+(extra if same else 0) and
+         shutil.disk_usage(folder.parent).free>=extra,'备份或恢复空间不足，服务未改动')
+    # Recovery copies are private and never used as executable paths.
+    saved=Path(tempfile.mkdtemp(prefix='yz-'+key+'-',dir='/root'))
+    try:
+        for path in [unit,config,helper,binary]:
+            shutil.copy2(path,saved/path.name)
+            need(sha((saved/path.name).read_bytes())==files[path.name],'备份校验失败')
+    except BaseException:
+        shutil.rmtree(saved)
+        raise
+    unchanged()
+    if action=='adopt':
+        call(binary,'check','-c',config)
+        standalone_health(key,port,was)
+        unchanged()
+        return result(was,str(saved))
+    if action=='remove':
+        enabled=out('systemctl','show','--property=UnitFileState','--value',svc)
+        need(enabled in ('enabled','disabled'),'未知启动方式')
+        # Quarantine exact paths first, never recursively delete a service directory.
+        retired=Path(tempfile.mkdtemp(dir=folder.parent,prefix='.yz-retired-'))
+        unitdir=Path(tempfile.mkdtemp(dir=unit.parent,prefix='.yz-retired-'))
+        try:
+            call('systemctl','disable','--now',svc)
+            standalone_health(key,port,False)
+            unchanged()
+            folder.rename(retired/key)
+            unit.rename(unitdir/svc)
+            call('systemctl','daemon-reload')
+            need(not unit.exists() and not folder.exists(),'出现同名文件')
+        except BaseException:
+            if (unitdir/svc).exists() and not unit.exists():(unitdir/svc).rename(unit)
+            if (retired/key).exists() and not folder.exists():(retired/key).rename(folder)
+            call('systemctl','daemon-reload')
+            unchanged()
+            if enabled=='enabled':call('systemctl','enable',svc)
+            if was:call('systemctl','start',svc)
+            raise
+        for name in ('fw','config.json','sing-box'):(retired/key/name).unlink()
+        (retired/key).rmdir()
+        retired.rmdir()
+        (unitdir/svc).unlink()
+        unitdir.rmdir()
+        return result(False,str(saved))
+    with tempfile.TemporaryDirectory(dir=folder.parent,prefix='.yz-update-') as temp:
+        stage=Path(temp)
+        old=stage/'old'
+        old.mkdir()
+        changes=[]
+        newport=port
+        if action=='restore':
+            path=data.get('backup','')
+            need(re.fullmatch('/root/yz-'+key+'-[a-z0-9_]{8}',path),'备份路径无效')
+            src=Path(path)
+            need(src.is_dir() and src.resolve()==src and protected_core(src.stat()) and not src.stat().st_mode&0o077,'备份目录权限异常')
+            for name in files:
+                f=src/name
+                need(f.is_file() and not f.is_symlink() and protected_core(f.stat()) and f.stat().st_size<=160000000,'备份文件异常')
+                shutil.copy2(f,stage/name)
+            original={name:sha((stage/name).read_bytes()) for name in files}
+            need(original[svc]==files[svc] and seal(original)==data.get('backupSeal'),'备份校验失败')
+            fields,source,_=standalone_fields(key,json.loads(node_file(stage/config.name)),node_file(stage/helper.name),stage)
+            newport=fields['Port']
+            need(source in ('dynamic',peer),'备份中的固定来源已改变')
+            if newport!=port:need(not out('ss','-Hlnut','sport','=',':'+str(newport)),'原端口被占用')
+            call(stage/binary.name,'check','-c',stage/config.name)
+            changes=[config,helper,binary]
+        elif action=='configure':
+            newport=data['newPort']
+            need(type(newport)==int and 1024<=newport<=65535 and newport!=int(os.environ['SSH_CONNECTION'].split()[3]),'端口无效或与 SSH 冲突')
+            if newport!=port:
+                need(not out('ss','-Hlnut','sport','=',':'+str(newport)),'端口已被占用')
+            entry=cfg['inbounds'][0]
+            entry['listen_port']=newport
+            if data.get('rotate')==1:
+                if kind=='hy2':entry['users'][0]['password']=os.urandom(32).hex()
+                else:entry['password']=base64.b64encode(os.urandom(16)).decode()
+            rules=cfg['route']['rules']
+            if source!='dynamic':rules.pop(0)
+            scope='meta nfproto ipv4'
+            if data['access']=='fixed':
+                rules.insert(0,dict(source_ip_cidr=[peer+'/32'],invert=True,action='reject'))
+                scope='ip saddr '+peer
+            fw=fw.replace(pattern,scope+' '+net+' dport '+str(newport))
+            fields,source,_=standalone_fields(key,cfg,fw,folder)
+            replace_file(stage/config.name,json.dumps(cfg).encode())
+            replace_file(stage/helper.name,fw.encode())
+            (stage/helper.name).chmod(0o700)
+            call('bash','-n',stage/helper.name)
+            call(binary,'check','-c',stage/config.name)
+            changes=[config,helper]
+        else:
+            download_core(stage,*PACKAGES[arch])
+            call(stage/binary.name,'check','-c',config)
+            changes=[binary]
+        for path in changes:shutil.copy2(path,old/path.name)
+        unchanged()
+        applied=[]
+        try:
+            call('systemctl','stop',svc)
+            standalone_health(key,port,False)
+            for path in changes:
+                unchanged()
+                digest=sha((stage/path.name).read_bytes())
+                os.replace(stage/path.name,path)
+                files[path.name]=digest
+                applied.append(path)
+            unchanged()
+            call('systemctl','start',svc)
+            standalone_health(key,newport,True)
+            unchanged()
+        except BaseException as error:
+            try:
+                unchanged()
+                call('systemctl','stop',svc)
+                for path in reversed(applied):
+                    unchanged()
+                    os.replace(old/path.name,path)
+                    files[path.name]=sha((saved/path.name).read_bytes())
+                unchanged()
+                if was:call('systemctl','start',svc)
+                standalone_health(key,port,was)
+            except BaseException:
+                raise Failure('自动恢复受阻，请核对备份 '+str(saved)) from error
+            raise Failure('更新未完成，已恢复原配置及启停状态') from error
+        result(True,str(saved))
+
+
 def main(data):
     valid(data)
     peer=str(ipaddress.IPv4Address(os.environ['SSH_CONNECTION'].split()[0]))
@@ -962,12 +1235,22 @@ def main(data):
         if lock:
             try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:raise Failure('另一项管理操作仍在执行，请稍后重试')
+        if data['act']=='supervise':return standalone(data,peer,arch)
         manage(data,peer,target,arch,ram,free)
     finally:
         if lock:lock.close()
 
 def manage(data,peer,target,arch,ram,free):
+    recovered=False
+    if data['act']=='check' and data.get('newPort') and data.get('pin') and (ROOT/'owner.json').is_file() and not (ROOT/'owner.json').is_symlink():
+        candidate=dict(data,port=data['newPort'],proof=data['newProof'])
+        valid(candidate)
+        marker=json.loads((ROOT/'owner.json').read_bytes())
+        if marker['port']==candidate['port'] and marker['check']==candidate['proof']:
+            data=candidate
+            recovered=True
     managed=own(data)
+    if managed and recovered:say('revision','updated')
     if managed:
         if data['act'] in ('repair','remove','start','stop','restart','upgrade'):
             need(certificate()==data['pin'],'与原节点证书指纹不符，未执行维护')

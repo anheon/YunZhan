@@ -56,6 +56,48 @@ class Remote(unittest.TestCase):
         if self.req['key']:self.assertNotIn(self.req['key'],capture.getvalue())
         self.assertNotIn(self.req['proof'],capture.getvalue())
         return capture.getvalue()
+    def test_change_credentials_and_recover_lost_reply(self):
+        self.runstep('install')
+        self.req.update(newPort=44550,newKey='e'*64,newProof=self.m['sha'](b'e'*64))
+        self.assertIn('YZ1|ready|',self.runstep('repair'))
+        cfg=json.loads((self.m['ROOT']/'config.json').read_text())
+        self.assertEqual(cfg['inbounds'][0]['listen_port'],44550)
+        self.assertEqual(cfg['inbounds'][0]['users'][0]['password'],'e'*64)
+        self.assertIn('YZ1|revision|updated',self.runstep('check'))
+    def test_change_port_busy_untouched(self):
+        self.runstep('install')
+        self.req.update(newPort=44551)
+        before=(self.m['ROOT']/'owner.json').read_bytes()
+        self.m['out']=lambda *a:'busy'
+        with self.assertRaises(self.m['Failure']):self.runstep('repair')
+        self.assertEqual(before,(self.m['ROOT']/'owner.json').read_bytes())
+    def test_supervision_unknown_unit_denied(self):
+        for name in ('ssh','wg-quick@wg0','../jp-hy2','yunzhan-hy2'):
+            with self.assertRaises(self.m['Failure']):
+                self.m['standalone'](dict(source=name,operation='adopt'),'8.8.4.4','x86_64')
+        self.assertEqual(self.calls,[])
+    def test_supervision_templates(self):
+        import base64
+        for key in ('jp-hy2','jp-ss-download'):
+            kind,net,unit,_=self.m['STANDALONE'][key]
+            fw='insert rule inet filter input meta nfproto ipv4 '+net+' dport 39184'
+            self.m['STANDALONE'][key]=(kind,net,unit,self.m['sha'](fw.replace('meta nfproto ipv4','@SRC@').replace('39184','@PORT@').encode()))
+            entry=dict(listen_port=39184,listen='0.0.0.0')
+            if kind=='ss':entry.update(type='shadowsocks',method='2022-blake3-aes-128-gcm',network='tcp',password=base64.b64encode(b'x'*16).decode())
+            else:
+                self.m['node_pin']=lambda *a:'a'*64
+                entry.update(type='hysteria2',tls=dict(enabled=True,certificate=['test'],key=['test']),users=[dict(password='test')])
+            cfg=dict(inbounds=[entry],route=dict(rules=[]))
+            parse=self.m['standalone_fields']
+            fields,source,_=parse(key,cfg,fw,self.d)
+            self.assertEqual((fields['Kind'],source),(kind,'dynamic'))
+            with self.assertRaises(self.m['Failure']):parse(key,cfg,fw+' extra',self.d)
+            cfg['inbounds'].append(entry)
+            with self.assertRaises(self.m['Failure']):parse(key,cfg,fw,self.d)
+    def test_supervision_rejects_wrong_listener(self):
+        self.m['stable_state']=lambda s:'active'
+        self.m['out']=lambda *a: {'ss':'users:(("sing-box",pid=9,fd=3))','systemctl':'10','nft':'udp dport 39184 comment "jp-hy2"'}[a[0]]
+        with self.assertRaises(self.m['Failure']):self.m['standalone_state']('jp-hy2',39184,True)
     def test_dynamic_roaming(self):
         self.req['access']='dynamic'
         self.assertIn('YZ1|access|dynamic',self.runstep('install'))

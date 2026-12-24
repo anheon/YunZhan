@@ -145,7 +145,7 @@ public partial class Shell {
         done();
     }
     internal void Services(Machine m){
-        Page("我的服务器",m.Name+"  /  系统服务","只读查看。关注只影响云栈的显示，不会启动或停止服务。");
+        Page("我的服务器",m.Name+"  /  系统服务","扫描与关注只读。兼容服务须另行确认后才会完全监管。");
         watching=m;nextPoll=pollClock.ElapsedMilliseconds+5000;
         var find=Field("",100);find.MinWidth=100;
         var category=Choice(0,"全部服务","已关注","运行失败","运行中","未运行","容器","监听端口","进程 · 内存前 50");
@@ -186,9 +186,10 @@ public partial class Shell {
                 if(row.Startup!="")left.Children.Add(Pad(T(row.Startup,12,Muted),0,3));
                 var state=T(row.Status,13,row.Running?Green:row.Failed?"#D97706":Muted,true);
                 FrameworkElement content=Cols(new[]{2d,1},Pad(left,0,0,10),state);
-                if(row.Group=="unit"&&row.Name=="jp-hy2.service"){
-                    bool known=m.Imports.Any(x=>x.Kind=="hy2");
-                    left.Children.Add(Pad(Lite(known?"查看已导入 HY2":"导入已有 HY2",()=>ImportPage(m,"jp")),0,6));
+                if(row.Group=="unit"&&(row.Name=="jp-hy2.service"||row.Name=="jp-ss-download.service")){
+                    var bound=m.Bindings.SingleOrDefault(x=>x.Source+".service"==row.Name);
+                    if(bound==null)left.Children.Add(Pad(Lite("完全监管",()=>Standalone(m,row.Label,"adopt")),0,6));
+                    else left.Children.Add(Pad(Lite("管理服务",()=>BoundPage(m,bound)),0,6));
                 }
                 if(row.Service)content=Split(content,Btn(marked?"已关注":"关注",()=>{
                     var old=m.Watched;

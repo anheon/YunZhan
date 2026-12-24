@@ -5,8 +5,8 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'
     throw 'Use the GitHub-hosted Windows workflow for installer tests.'
 }
 $root = Split-Path -Parent $PSScriptRoot
-$setup = Join-Path $root 'dist\YunZhan-v2.5.0-Setup-x64.exe'
-$portable = Join-Path $root 'dist\YunZhan-v2.5.0-win-x64.zip'
+$setup = Join-Path $root 'dist\YunZhan-v3.0.0-Setup-x64.exe'
+$portable = Join-Path $root 'dist\YunZhan-v3.0.0-win-x64.zip'
 $program = Join-Path $env:LOCALAPPDATA 'Programs\YunZhan'
 $binary = Join-Path $program 'YunZhan.exe'
 $uninstaller = Join-Path $program 'Uninstall.exe'
@@ -33,7 +33,7 @@ function Confirm-YunZhanShortcut([string]$Path, [bool]$Selected) {
 }
 function Confirm-YunZhanInstall([bool]$StartMenu = $true, [bool]$Desktop = $false) {
     $info = Get-ItemProperty -LiteralPath $arp
-    if ($info.InstallLocation -ne $program -or $info.DisplayVersion -ne '2.5.0' -or
+    if ($info.InstallLocation -ne $program -or $info.DisplayVersion -ne '3.0.0' -or
         $info.UninstallString -ne ('"' + $uninstaller + '"')) { throw 'Invalid uninstall registration' }
     if (!(Test-Path -LiteralPath $uninstaller)) { throw 'Uninstaller missing' }
     if ($info.STARTMENU -ne [int]$StartMenu -or $info.DESKTOP -ne [int]$Desktop) { throw 'Shortcut selections not saved' }

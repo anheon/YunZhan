@@ -16,7 +16,7 @@ public partial class Machine {
     public List<Machine> Extra=new List<Machine>();
     [ScriptIgnore] public Dictionary<string,string> Siblings=new Dictionary<string,string>();
     [ScriptIgnore] public bool InUse { get {return HasProfile||Pending;} }
-    [ScriptIgnore] public string Label { get {return Labels[Array.IndexOf(Kinds,Kind)];} }
+    [ScriptIgnore] public string Label { get {return Kind=="ss"?"Shadowsocks":Labels[Array.IndexOf(Kinds,Kind)];} }
     [ScriptIgnore] public string Net { get {return Kind=="hy2"||Kind=="wg"?"UDP":"TCP";} }
     [ScriptIgnore] public string Owner="";
     public static bool KeyOK(string kind,string key){
@@ -41,7 +41,7 @@ public partial class Machine {
     }
     public Machine DeepCopy(){
         var m=Copy();
-        m.Imports=new List<ClientNode>(Imports);
+        m.Imports=new List<ClientNode>(Imports);m.Bindings=new List<BindingRecord>(Bindings);
         m.Extra=Extra.Select(x=>x.Copy()).ToList();m.Instances(false);
         return m;
     }
@@ -58,7 +58,7 @@ public static partial class Engine {
         Validate(root);
         Check(root.Kind=="hy2"&&root.Extra!=null&&root.Extra.Count<=3,"服务器档案格式不正确。");
         foreach(var n in root.Extra)Check(n!=null&&n.Extra!=null&&n.Extra.Count==0&&String.IsNullOrEmpty(n.ProtectedKey)&&Machine.Kinds.Contains(n.Kind),"未知协议。");
-        root.ValidateImports();
+        root.ValidateImports();root.ValidateModes();
         Check(root.Extra.All(x=>x.Imports!=null&&x.Imports.Count==0),"导入节点只能保存到服务器档案。");
         var list=root.Instances(false);
         Check(list.Where(n=>n.InUse&&n.Net=="TCP").All(n=>n.Port!=root.Ssh),"已有节点端口与 SSH 端口冲突。");
@@ -81,7 +81,7 @@ public static partial class Engine {
     static string Entry(Machine n,string alias){
         Validate(n);
         Check(n.External!=null||n.Ready&&!n.Pending&&!n.Missing,"仅可导出已核对的节点。");
-        var b=new StringBuilder("  - name: "+alias+"\n    server: "+n.Host+"\n    port: "+n.Port+"\n    udp: true\n");
+        var b=new StringBuilder("  - name: "+alias+"\n    server: "+n.Host+"\n    port: "+n.Port+"\n    udp: "+(n.Kind=="ss"?"false":"true")+"\n");
         if(n.External!=null)return b.Append(ClientNode.FromMachine(n).Yaml()).ToString();
         if(n.Kind=="wg"){
             Check(Machine.KeyOK(n.Kind,n.PublicKey),"缺少 WireGuard 公钥。");

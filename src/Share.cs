@@ -59,13 +59,6 @@ public partial class Shell {
         Clipboard.SetText(uri);
         subtitle.Text="已复制分享链接。使用后请清除剪贴板及其历史。";
     }
-    FrameworkElement ImportActions(Machine m,bool standalone){
-        bool any=m.Imports.Count>0;
-        return Actions(Lite(any?"导入与管理已有节点（"+m.Imports.Count+"）":"导入已有节点",()=>ImportPage(m),"down"),
-            m.Clients().Any()?Btn("更新整机订阅",()=>SyncServer(m)):null,
-            standalone&&any?Lite("导出配置",()=>Profiles(m),"down"):null,
-            standalone&&any?Lite("网络测速",()=>Bench(m),"speed"):null);
-    }
     static readonly string[] importKeys={"","hy2-yaml","hy2-yml","hy2-json","sing","jp","yz-hy2","yz-anytls","yz-vless"};
     static readonly string[] importSources={"粘贴客户端分享链接","Hysteria 2  ·  /etc/hysteria/config.yaml","Hysteria 2  ·  /etc/hysteria/config.yml",
         "Hysteria 2  ·  /etc/hysteria/config.json","sing-box  ·  /etc/sing-box/config.json","jp-hy2  ·  /opt/jp-hy2/config.json",
@@ -124,7 +117,7 @@ public partial class Shell {
                     node=Engine.DecodeNode(encoded,copy.Kind,sni.Text);
                 }
                 Engine.Check(!m.Instances(false).Any(n=>n.Kind==node.Kind&&n.InUse),"该协议已有云栈档案，请在协议管理中核对后导出。");
-                Engine.Check(!m.Imports.Any(x=>x.Kind==node.Kind&&x.Port==node.Port),"此节点已导入。更新前请先移除本地记录。");
+                Engine.Check(!m.Bindings.Any(x=>x.Node.Kind==node.Kind)&&!m.Imports.Any(x=>x.Kind==node.Kind&&x.Port==node.Port),"此节点已导入。更新前请先移除本地记录。");
                 PreviewClient(m,node,preview);
             }catch(OperationCanceledException){message.Text="已取消，未保存。";}
             catch(InvalidOperationException e){message.Text=e.Message;}

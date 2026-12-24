@@ -16,7 +16,7 @@ public static partial class Engine {
         return LocalTag+m.Id+" ";
     }
     internal static List<Machine> SubscriptionNodes(Machine m){
-        var items=m.Clients().OrderBy(n=>Array.IndexOf(Machine.Kinds,n.Kind)).ThenBy(n=>n.Port).ToList();
+        var items=m.Clients().OrderBy(n=>n.Kind=="ss"?Machine.Kinds.Length:Array.IndexOf(Machine.Kinds,n.Kind)).ThenBy(n=>n.Port).ToList();
         Check(items.Count>0,"还没有可加入的节点。请先检查已部署协议或导入已有节点。");
         Check(items.All(n=>n.Host==m.Host&&n.Owner==m.Id)&&
             items.Select(n=>n.Kind+"/"+n.Port).Distinct().Count()==items.Count,"请核对档案归属及重复端口。");
@@ -117,6 +117,20 @@ public static partial class Engine {
     }
 }
 public partial class Shell {
+    void AutoProfile(Machine m){
+        if(!m.AutoSync)return;
+        try{
+            string profiles=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "io.github.clash-verge-rev.clash-verge-rev","profiles");
+            string file=Engine.LocalTarget(m,profiles);
+            Engine.Check(Path.GetDirectoryName(file)==profiles,"尚未关联整机订阅。");
+            Engine.Check(m.Clients().Any(),"没有可用节点，旧配置仍存在，请手动核对。");
+            var old=File.ReadAllBytes(file);
+            string next=Engine.LocalProfile(m,new UTF8Encoding(false,true).GetString(old).TrimStart('\uFEFF'));
+            Engine.SaveLocal(file,old,next);
+            history.Log(m.Id,"已更新本地订阅，请在 Clash 重新载入");
+        }catch(Exception ex){MessageBox.Show("自动同步未完成，请核对原订阅。\n"+ex.Message,"云栈");}
+    }
     void SyncServer(Machine m){
         var nodes=Engine.SubscriptionNodes(m);
         string profiles=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
