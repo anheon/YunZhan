@@ -23,13 +23,13 @@ public partial class Shell {
         var group=root==null?nodes:new List<Machine>{root};
         foreach(var m in group){
             var choices=new WrapPanel();
-            foreach(var n in m.Instances().Where(x=>x.Ready&&!x.Pending&&!x.Missing)){
-                var check=Option(n.Label+"   "+n.Net,only==null||n==only);
+            foreach(var n in m.Clients()){
+                var check=Option(n.Label+"   "+n.Net+" "+n.Port+(n.External==null?"":" · 导入"),only==null||n.Id==only.Id);
                 choices.Children.Add(Pad(check,0,6,20,6));available.Add(n,check);
             }
             if(choices.Children.Count>0)Add(Card(V(T(m.Name,15,Ink,true),Pad(choices,0,7)),White,16),10);
         }
-        if(available.Count==0)Add(Card(V(Heading("还没有可用节点","先部署协议，或检查恢复的服务器。"),
+        if(available.Count==0)Add(Card(V(Heading("还没有可用节点","请核对已部署的节点，或在服务器管理页选择「导入已有节点」。"),
             Pad(Actions(Lite("我的服务器",Servers),Lite("使用说明",Help,"guide")),0,10))),14);
         return available;
     }
@@ -75,13 +75,13 @@ public partial class Shell {
         var preview=T("",13,Muted);
         Action refresh=delegate{
             var lines=selected.Where(x=>x.Value.IsChecked==true).Select((x,i)=>
-                "YZ-"+(i+1)+"-"+x.Key.Label+"     "+x.Key.Name+"    "+x.Key.Net+" "+x.Key.Port+"    凭据 ••••••");
+                "YZ-"+(i+1)+"-"+x.Key.Label+"     "+x.Key.Name+"    "+x.Key.Net+" "+x.Key.Port+(x.Key.External==null?"":"   已导入")+"    凭据 ••••••");
             preview.Text=String.Join("\n",lines);
         };
         foreach(var c in selected.Values){c.Checked+=delegate{refresh();};c.Unchecked+=delegate{refresh();};}
         refresh();
         Add(Card(V(T("脱敏预览",16,Ink,true),Pad(preview,0,9))),14);
-        Add(Tip("文件含明文凭据，勿上传或分享。导入前请保留旧配置。只有通过核对的节点才会列出。"),12);
+        Add(Tip("导出文件包含明文凭据，请妥善保管。已导入的节点建议先验证连接。"),12);
         Action<bool> save=split=>{
             var list=Chosen(selected);
             var payloads=split?list.Select(n=>Engine.Bundle(new[]{n})).ToArray():new[]{Engine.Bundle(list)};
@@ -97,7 +97,9 @@ public partial class Shell {
             }
             MessageBox.Show("已保存 "+payloads.Length+" 份配置至\n"+Path.GetDirectoryName(path),"云栈");
         };
-        Add(Actions(Btn("导出所选配置",()=>save(false)),Lite("分别导出",()=>save(true))),14);
+        Add(Actions(Btn("导出所选配置",()=>save(false)),Lite("分别导出",()=>save(true)),Lite("如何导入",()=>OpenGuide("导出配置"),"guide")),14);
+        Add(Actions(Lite("显示二维码",()=>ShowCode(SingleClient(selected))),Lite("复制分享链接",()=>CopyLink(SingleClient(selected)))),8);
+        Add(T("分享时只勾选一个节点。二维码和链接都含凭据，请勿发给他人。WireGuard 请导出 YAML。",13,Muted),6);
         var versions=history.Recent<string>("version",root==null?null:root.Id,10);
         if(versions.Count>0)Add(Card(Heading("导出记录",String.Join("\n",versions))),12);
         Add(Lite("返回",()=>{if(root==null)Home();else Hub(root);}),12);

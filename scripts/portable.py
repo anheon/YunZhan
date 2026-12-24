@@ -6,8 +6,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-NAME = "YunZhan-v2.3.1-win-x64.zip"
-SETUP = "YunZhan-v2.3.1-Setup-x64.exe"
+NAME = "YunZhan-v2.4.0-win-x64.zip"
+SETUP = "YunZhan-v2.4.0-Setup-x64.exe"
 FILES = {
     "YunZhan.exe": ROOT / "build" / "YunZhan.exe",
     "LICENSE": ROOT / "LICENSE",
@@ -30,7 +30,7 @@ scripts/portable.py scripts/release.py src/Art.xaml src/Engine.cs src/Shell.cs s
 src/icon.ps1 src/remote.py tests/Test.cs tests/installer.ps1 tests/test_remote.py
 tests/test_release.py tests/check_cores.py
 src/Backup.cs src/Client.cs src/DataCenter.cs src/History.cs src/Operations.cs
-src/Protocols.cs src/SshIdentity.cs src/SshKeyFile.cs src/SshPrompt.cs src/LoginMemory.cs src/Health.cs src/Guide.cs src/SpeedTest.cs src/Workspace.cs src/Updates.cs
+src/Protocols.cs src/SshIdentity.cs src/SshKeyFile.cs src/SshPrompt.cs src/LoginMemory.cs src/Health.cs src/Guide.cs src/NodeImport.cs src/Share.cs src/QrEncoder.cs src/SpeedTest.cs src/Workspace.cs src/Updates.cs
 """.split()
 
 

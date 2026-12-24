@@ -43,8 +43,8 @@ def out(*args):
     return call(*args).stdout.decode('utf-8','replace').strip()
 def valid(data):
     need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
-    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect'],'未知操作')
-    if data['act'] in ('inspect','stats'):return
+    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node'],'未知操作')
+    if data['act'] in ('inspect','stats','import-node'):return
     need(type(data['port']) is int and 1024<=data['port']<=65535,'服务端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
     if data['act']=='install':
@@ -173,10 +173,14 @@ def siblings(reuse=None):
         if pid.isdecimal() and int(pid)>0:pids.add(pid)
     return pids
 
-def filter_mode():
+def filter_mode(independent=()):
     rules=json.loads(out('nft','-j','list','ruleset'))['nftables']
     chains=[i['chain'] for i in rules if 'chain' in i and i['chain'].get('hook')=='input' and i['chain']['family'] in ('inet','ip')]
     chains=[c for c in chains if not (c['family']=='ip' and c['table'] in sibling_tables and c['name']=='inbound')]
+    # Only ignore the separate, accept-policy input chain of an intact
+    # installation on another port. Never use it as a target for our rules.
+    chains=[c for c in chains if not (c['family']=='ip' and c['table'] in independent
+        and c['name']=='inbound' and c.get('policy')=='accept' and c.get('prio')==-10)]
     if not chains:return 'isolated'
     need(len(chains)==1 and (chains[0]['family'],chains[0]['table'],chains[0]['name'])==('inet','filter','input'),'存在非标准防火墙链，停止自动部署')
     return 'filter'
@@ -199,42 +203,85 @@ class ServiceConflict(Failure):
 def require_clear(ok,message,category='present'):
     if not ok:raise ServiceConflict(message,category)
 
-def guard_services(pids):
-    # Only siblings authenticated by siblings() may be excluded. Also catch
-    # stopped units, orphaned directories and rules left under another protocol.
+# Presence is relevant to inspection. Installation only reserves the requested
+# protocol, its paths and port. A multi-protocol engine name alone cannot tell
+# which inbounds it provides.
+PROTOCOL_NAMES={'hy2':r'hysteria|(?:^|[^a-z0-9])hy2(?:[^a-z0-9]|$)',
+                'wg':r'wg-quick@[^.\s]+|wireguard|yunzhan-wg\b',
+                'vless':r'vless','anytls':r'anytls'}
+CONFIG_PATHS={'hy2':('/opt/jp-hy2','/etc/hysteria/config.yaml','/etc/hysteria/config.yml'),
+              'wg':('/etc/wireguard/wg0.conf',)}
+OTHER_CONFIGS=('/opt/jp-ss-download','/etc/sing-box/config.json','/usr/local/etc/xray/config.json','/etc/xray/config.json')
+
+def independent_node(root,unit,port):
+    # This is only a consistency check. No credentials, execution, hard links
+    # or management rights are obtained from another profile.
+    owner=root/'owner.json'
+    if not (root.is_dir() and not root.is_symlink() and unit.is_file() and not unit.is_symlink()
+            and owner.is_file() and not owner.is_symlink()):return False
+    try:
+        meta=json.loads(owner.read_text())
+        if not (isinstance(meta,dict) and type(meta.get('port')) is int and 1024<=meta['port']<=65535
+                and meta.get('unit')==sha(unit.read_bytes()) and meta.get('files')==inventory(root)):return False
+    except (OSError,ValueError,Failure):return False
+    need(meta['port']!=port,'端口已由其他云栈节点保留，请换端口')
+    return True
+
+def guard_services(pids,port=None):
+    inspecting=port is None
+    independent=set()
     for kind in KINDS:
         if 'yz_'+kind in sibling_tables:continue
         root=ROOT.parent/('yunzhan-'+kind)
         unit=UNIT.parent/('yunzhan-'+kind+'.service')
-        require_clear(not os.path.lexists(root) and not os.path.lexists(unit),
-             '发现已有云栈服务或残留（'+kind+'）。请使用原档案或恢复备份，未改动服务器。', 'hy2' if kind=='hy2' else 'present')
-    names='\n'.join(row for row in service_inventory() if not any(row.split()[:1]==['yunzhan-'+k[3:]+'.service'] for k in sibling_tables))
-    match=re.search(r'(?im)^[^\s]*(sing-box|hysteria|xray|v2ray|shadowsocks|mihomo|anytls|tuic|ssserver|jp-hy2|jp-ss-download|yunzhan-(?:hy2|wg|anytls|vless)|wg-quick@[^.\s]+)\S*\.service\b',names)
-    if match:
-        unit=re.sub(r'[^a-zA-Z0-9_.@-]','?',match.group())[:100]
-        category='hy2' if re.search('hy2|hysteria',unit,re.I) else 'present'
-        raise ServiceConflict('检测到其他代理或隧道服务（'+unit+'），无法部署新协议。',category)
-    require_clear(not out('ip','-o','link','show','type','wireguard'),'已有 WireGuard 接口，拒绝更改')
-    require_clear(not any(re.search(r'^\s*\S+\s+\S+\s+\S+\s+\S+\s+.*?"(sing-box|ssserver|xray|v2ray|hysteria2?|mihomo|anytls|tuic)"',i,re.I) for i in out('ss','-Hlntup').splitlines()
-        if not (pids and re.findall(r'\bpid=(\d+)',i) and set(re.findall(r'\bpid=(\d+)',i))<=pids)),'已有代理进程在监听，拒绝更改')
-    require_clear(not any(Path(p).exists() for p in ('/opt/jp-hy2','/opt/jp-ss-download','/etc/sing-box/config.json','/etc/wireguard/wg0.conf','/etc/hysteria/config.yaml','/etc/hysteria/config.yml','/usr/local/etc/xray/config.json','/etc/xray/config.json')),'主机已有其他代理配置，已停止')
-    known={line.split()[0] for line in names.splitlines() if line.strip()}
+        if not (os.path.lexists(root) or os.path.lexists(unit)):continue
+        if not inspecting and kind!=KIND and independent_node(root,unit,port):
+            independent.add('yz_'+kind)
+            continue
+        raise ServiceConflict('发现已有云栈服务或残留（'+kind+'）。请使用原档案或恢复备份，未改动服务器。','hy2' if kind=='hy2' else 'present')
+    known={line.split()[0] for line in service_inventory() if line.strip()}
+    exempt=sibling_tables|independent
+    for table in exempt:known.discard('yunzhan-'+table[3:]+'.service')
+    reserved={'yunzhan-'+kind+'.service' for kind in KINDS}
+    for unit in sorted(known):
+        if not unit.endswith('.service'):continue
+        kinds={k for k,pattern in PROTOCOL_NAMES.items() if re.search(pattern,unit,re.I)}
+        if (KIND in kinds or unit in reserved or
+            inspecting and (kinds or re.search('sing-box|xray|v2ray|shadowsocks|mihomo|tuic|ssserver|jp-ss-download',unit,re.I))):
+            name=re.sub(r'[^a-zA-Z0-9_.@-]','?',unit)[:100]
+            raise ServiceConflict('检测到已有代理服务或残留（'+name+'），请核对此协议，已停止本项部署。','hy2' if 'hy2' in kinds else 'present')
+    if inspecting or KIND=='wg':
+        require_clear(not out('ip','-o','link','show','type','wireguard'),'已有 WireGuard 接口，拒绝重复部署')
+    for line in out('ss','-Hlntup').splitlines():
+        ids=set(re.findall(r'\bpid=(\d+)',line))
+        if ids and ids<=pids:continue
+        for process in re.findall(r'\("([^"]+)"',line):
+            kinds={k for k,pattern in PROTOCOL_NAMES.items() if re.search(pattern,process,re.I)}
+            if KIND in kinds or inspecting and (kinds or process.lower() in ('sing-box','ssserver','xray','v2ray','mihomo','tuic')):
+                raise ServiceConflict('检测到同协议进程在监听，请先核对已有服务。','hy2' if 'hy2' in kinds else 'present')
+    for kind,paths in CONFIG_PATHS.items():
+        if inspecting or kind==KIND:
+            require_clear(not any(Path(p).exists() for p in paths),'已有同协议配置，已停止本项部署。','hy2' if kind=='hy2' else 'present')
+    if inspecting:
+        require_clear(not any(Path(p).exists() for p in OTHER_CONFIGS),'主机已有其他代理配置')
     for s in ['ufw','firewalld','netfilter-persistent','docker','fail2ban']:
         if s+'.service' in known:
             require_clear(stable_state(s+'.service')!='active','需要手工兼容已有的服务：'+s)
     tables=out('nft','list','tables')
     rules=out('nft','list','ruleset')
     for kind in KINDS:
-        if 'yz_'+kind not in sibling_tables:
+        if 'yz_'+kind not in exempt:
             require_clear('yz_'+kind not in tables and 'yz-'+kind+'-' not in rules,'检测到同名防火墙项，拒绝接管')
+
+    return independent
 
 def clean_host(port,ram=None,free=None):
     if ram is not None:need(ram>=155 and free>=300,'至少需要 155 MB 可用内存和 300 MB 可用磁盘')
     pids=siblings()
     need(not udp(port),'所选端口已被占用，请换端口')
-    guard_services(pids)
-    mode=filter_mode()
-    say('check','端口空闲，未发现冲突 · '+mode)
+    independent=guard_services(pids,port)
+    mode=filter_mode(independent)
+    say('check','目标端口空闲，未发现本协议冲突 · '+mode)
     return mode
 def unit_text():
     return '''[Unit]
@@ -770,20 +817,134 @@ def repair(data,peer):
             except OSError:say('check','恢复目录未能清理，请核对并妥善保管 '+str(stage))
     say('access','dynamic' if peer=='dynamic' else 'fixed')
     say('ready',fp)
+# One explicit migration request selects one fixed source and one account.
+# This path is separate from discovery, deployment and automatic monitoring.
+NODE_SOURCES={'hy2-yaml':'/etc/hysteria/config.yaml','hy2-yml':'/etc/hysteria/config.yml',
+              'hy2-json':'/etc/hysteria/config.json','sing':'/etc/sing-box/config.json',
+              'jp':'/opt/jp-hy2/config.json','yz-hy2':'/opt/yunzhan-hy2/config.json',
+              'yz-anytls':'/opt/yunzhan-anytls/config.json',
+              'yz-vless':'/opt/yunzhan-vless/config.json'}
+
+def node_file(path):
+    need(path.is_absolute() and path.resolve()==path and path.is_file(),'所选配置或证书不存在，或使用了符号链接。请核对来源。')
+    with path.open('rb') as f:
+        data=f.read(524289)
+    need(len(data)<=524288,'配置过大，请使用单节点分享链接。')
+    return data.decode('utf-8-sig')
+
+def node_yaml(raw):
+    # Only the simple scalar maps used by native Hysteria. Never evaluate
+    # tags, aliases, nested objects or YAML-specific numeric conversions.
+    root={}
+    stack=[(-1,root)]
+    for line in raw.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):continue
+        m=re.fullmatch(r'( *)([a-zA-Z0-9_.@-]+):(?:[ ]+(.*))?',line.rstrip())
+        need(m,'当前 YAML 格式不支持，请用客户端分享链接。')
+        indent,key,val=len(m[1]),m[2],(m[3] or '').strip()
+        while stack[-1][0]>=indent:stack.pop()
+        parent=stack[-1][1]
+        need(key not in parent,'配置字段重复，未导入。')
+        if not val:
+            parent[key]={}
+            stack.append((indent,parent[key]))
+        elif val.startswith('"'):parent[key]=json.loads(val)
+        elif val.startswith("'") and val.endswith("'"):parent[key]=val[1:-1].replace("''","'")
+        else:
+            need(val[0] not in '!&*|>{[' and '\t' not in val,'不支持该 YAML 值，请使用分享链接。')
+            parent[key]=re.split(r'\s+#',val,1)[0].strip()
+    return root
+
+def node_pin(tls,folder):
+    import ssl
+    cert=tls.get('certificate')
+    if isinstance(cert,list):cert=cert[0] if cert else ''
+    path=tls.get('cert') or tls.get('certificate_path')
+    if not cert and path:
+        file=folder/path
+        if file.parent==folder and file.suffix.lower() in ('.crt','.pem','.cer'):
+            cert=node_file(file)
+    if not cert:return ''
+    match=re.search(r'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----',cert,re.S)
+    need(match,'无法读取公开证书，请使用原客户端的分享链接。')
+    return sha(ssl.PEM_cert_to_DER_cert(match[0]))
+
+def node_fields(cfg,kind,account,folder):
+    tag='hysteria2' if kind=='hy2' else kind
+    obfs=''
+    if 'inbounds' in cfg:
+        matches=[x for x in cfg['inbounds'] if x.get('type')==tag]
+        need(len(matches)==1,'未找到唯一的目标协议入口，请选择其他来源或使用分享链接。')
+        inbound=matches[0]
+        port=inbound['listen_port']
+        tls=inbound['tls']
+        need(tls.get('enabled') is True,'该入口没有启用 TLS。')
+        users=[u for u in inbound['users'] if not account or u.get('name')==account]
+        need(len(users)==1,'请指定唯一的用户名称，或使用分享链接。')
+        if kind=='vless':
+            reality=tls.get('reality',{})
+            need(reality.get('enabled') is True and users[0].get('flow')=='xtls-rprx-vision'
+                 and not inbound.get('transport'),'仅支持 VLESS TCP Reality + Vision。')
+            key=base64.urlsafe_b64decode(reality['private_key']+'==')
+            ids=reality.get('short_id') or ['']
+            need(len(key)==32 and isinstance(ids,list) and isinstance(ids[0],str),'Reality 配置异常。')
+            return dict(Kind=kind,Port=port,Secret=str(uuid.UUID(users[0]['uuid'])),PublicKey=public(key),
+                        Sni=tls.get('server_name',''),ShortId=ids[0].lower())
+        need(not tls.get('reality'),'不支持此 TLS 配置。')
+        secret=users[0]['password']
+        if inbound.get('obfs'):
+            need(kind=='hy2' and inbound['obfs']['type']=='salamander','暂不支持此混淆。')
+            obfs=inbound['obfs']['password']
+    else:
+        need(kind=='hy2','请使用 sing-box 的 AnyTLS 配置。')
+        port=int(str(cfg.get('listen',':443')).rsplit(':',1)[-1])
+        auth=cfg['auth']
+        if auth['type']=='password':secret=auth['password']
+        elif auth['type']=='userpass':
+            need(account and account in auth['userpass'] and ':' not in account,'请填写有效的 HY2 用户名。')
+            secret=account+':'+auth['userpass'][account]
+        else:raise Failure('外部认证不提供可导入的密码，请使用原客户端的分享链接。')
+        tls=cfg.get('tls',{})
+        if cfg.get('obfs'):
+            need(cfg['obfs']['type']=='salamander','暂不支持此混淆。')
+            obfs=cfg['obfs']['salamander']['password']
+    need(type(port) is int and 1<=port<=65535 and isinstance(secret,str) and 0<len(secret)<=256
+         and isinstance(obfs,str) and len(obfs)<=128,'端口、认证或混淆格式不支持。')
+    return dict(Kind=kind,Port=port,Secret=secret,Obfs=obfs,Pin=node_pin(tls,folder))
+
+def import_node(data):
+    source=data.get('source')
+    account=data.get('account','')
+    need(KIND in ('hy2','anytls','vless') and source in NODE_SOURCES and isinstance(account,str) and len(account)<=80,
+         '请选择支持的节点来源。')
+    need(source in ('sing','jp') or source=='yz-'+KIND or KIND=='hy2' and source.startswith('hy2-'),'配置来源与协议不符。')
+    try:
+        path=Path(NODE_SOURCES[source])
+        raw=node_file(path)
+        cfg=json.loads(raw) if path.suffix=='.json' else node_yaml(raw)
+        fields=node_fields(cfg,KIND,account,path.parent)
+        blob=base64.b64encode(json.dumps(fields,ensure_ascii=False).encode()).decode()
+        need(len(blob)<=4096,'节点信息过长。')
+    except Failure:raise
+    except Exception:raise Failure('无法解析该配置。请核对来源或改用分享链接。') from None
+    print('YZ1|node|'+blob,flush=True)
+
 def main(data):
     valid(data)
     peer=str(ipaddress.IPv4Address(os.environ['SSH_CONNECTION'].split()[0]))
     need(ipaddress.ip_address(peer).is_global,'仅支持经公网 IPv4 直连 SSH')
     target='dynamic' if data.get('access')=='dynamic' else peer
-    arch,ram,free=oscheck(data['act'] in ('inspect','stats'))
+    arch,ram,free=oscheck(data['act'] in ('inspect','stats','import-node'))
+    if data['act']=='import-node':
+        import_node(data)
+        return
     if data['act']=='stats':
         monitor()
         if data.get('detail') is True:service_details()
         return
     if data['act']=='inspect':
         sibling_tables.clear()
-        # Only the read-only inventory converts conflicts to observations.
-        # The check/install paths still fail closed in clean_host.
+        # Inspect the entire host without selecting a deployment target.
         try:
             guard_services(set())
             result='clear'

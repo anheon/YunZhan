@@ -244,7 +244,75 @@ class Remote(unittest.TestCase):
         self.calls.clear()
         with self.assertRaises(self.m['Failure']):self.runstep('repair')
         self.assertFalse(self.calls)
+    def read_node(self,key,kind='hy2',account=''):
+        import base64
+        req=dict(act='import-node',source=key,kind=kind,account=account)
+        self.m['select_protocol'](req)
+        self.m['TESTLOCK'].open=lambda *args:self.fail('unexpected lock')
+        stream=io.StringIO()
+        with contextlib.redirect_stdout(stream):self.m['main'](req)
+        self.assertEqual(stream.getvalue().count('YZ1|node|'),1)
+        self.assertFalse(self.calls)
+        return json.loads(base64.b64decode(stream.getvalue().split('YZ1|node|')[1]))
+    def test_native_import_is_explicit_and_read_only(self):
+        path=self.d/'config.yaml'
+        raw="listen: :443\nauth:\n  type: password\n  password: 'fake #1'\nobfs:\n  type: salamander\n  salamander:\n    password: hello\n"
+        path.write_text(raw)
+        self.m['NODE_SOURCES']={'hy2-yaml':str(path)}
+        self.assertEqual(self.read_node('hy2-yaml'),dict(Kind='hy2',Port=443,Secret='fake #1',Pin='',Obfs='hello'))
+        self.assertEqual(path.read_text(),raw)
+        with self.assertRaises(self.m['Failure']):self.read_node('../config.yaml')
+        with self.assertRaises(self.m['Failure']):self.read_node('hy2-yaml','wg')
+        path.write_text("auth:\n  type: http\n  url: https://example.org\n")
+        with self.assertRaisesRegex(self.m['Failure'],'外部认证'):self.read_node('hy2-yaml')
+        path.write_text("auth:\n  type: userpass\n  userpass:\n    first: abc\n    other: def\n")
+        with self.assertRaises(self.m['Failure']):self.read_node('hy2-yaml')
+        self.assertEqual(self.read_node('hy2-yaml',account='first')['Secret'],'first:abc')
+    def test_sing_import_returns_only_selected_client(self):
+        path=self.d/'config.json'
+        self.m['NODE_SOURCES']={'sing':str(path)}
+        item=dict(type='anytls',listen_port=9443,tls=dict(enabled=True,key=['private-placeholder']),
+                  users=[dict(name='a',password='only-this'),dict(name='b',password='not-this')])
+        path.write_text(json.dumps(dict(inbounds=[item])))
+        with self.assertRaises(self.m['Failure']):self.read_node('sing','anytls')
+        with self.assertRaises(self.m['Failure']):self.read_node('sing','hy2')
+        self.assertEqual(self.read_node('sing','anytls','a'),dict(Kind='anytls',Port=9443,Secret='only-this',Obfs='',Pin=''))
+        path.write_text(json.dumps(dict(inbounds=[item,item])))
+        with self.assertRaises(self.m['Failure']):self.read_node('sing','anytls','a')
+    def test_import_public_certificate_pin(self):
+        import base64
+        cert=b'public-test-fixture'
+        pem='-----BEGIN CERTIFICATE-----\n'+base64.b64encode(cert).decode()+'\n-----END CERTIFICATE-----'
+        path=self.d/'config.json'
+        self.m['NODE_SOURCES']={'sing':str(path)}
+        node=dict(type='hysteria2',listen_port=443,tls=dict(enabled=True,certificate=[pem],key=['not-exported']),
+                  users=[dict(name='a',password='test-fixture')])
+        path.write_text(json.dumps(dict(inbounds=[node])))
+        info=self.read_node('sing')
+        self.assertEqual(info['Pin'],hashlib.sha256(cert).hexdigest())
+        self.assertNotIn('not-exported',json.dumps(info))
+    def test_import_vless_only_returns_public_material(self):
+        import base64
+        path=self.d/'config.json'
+        self.m['NODE_SOURCES']={'sing':str(path)}
+        private=base64.urlsafe_b64encode(b'Z'*32).decode().rstrip('=')
+        user=dict(uuid='00000000-0000-0000-0000-000000000000',flow='xtls-rprx-vision')
+        reality=dict(enabled=True,private_key=private,short_id=['aa'])
+        tls=dict(enabled=True,server_name='example.org',reality=reality)
+        path.write_text(json.dumps(dict(inbounds=[dict(type='vless',users=[user],tls=tls,listen_port=8443)])))
+        self.m['public']=lambda key:'A'*43 if key==b'Z'*32 else self.fail()
+        data=self.read_node('sing','vless')
+        self.assertEqual(data['Sni'],'example.org')
+        self.assertEqual(data['PublicKey'],'A'*43)
+        self.assertNotIn(private,json.dumps(data))
+    def test_import_does_not_disclose_invalid_configuration(self):
+        path=self.d/'config.json';path.write_text('not-json private-placeholder')
+        self.m['NODE_SOURCES']={'sing':str(path)}
+        with self.assertRaises(self.m['Failure']) as err:self.read_node('sing')
+        self.assertNotIn('private-placeholder',str(err.exception))
+        with self.assertRaises(self.m['Failure']):self.m['node_yaml']("auth:\n  type: password\n  type: other")
     def test_guard_wireguard(self):
+        self.target('wg',51820)
         exec(self.oldclean,self.m)
         self.m['out']=lambda *args:'wg0' if 'wireguard' in args else ''
         self.req['access']='dynamic'
@@ -274,7 +342,7 @@ class Remote(unittest.TestCase):
 
     def test_service_appears_during_download(self):
         self.m['clean_host']=self.original['clean_host']
-        self.m['filter_mode']=lambda:'filter'
+        self.m['filter_mode']=lambda independent:'filter'
         late=self.d/'yunzhan-wg.service'
         def download(*args,**kwargs):
             if args[0]=='curl':late.write_text('existing')
@@ -287,22 +355,124 @@ class Remote(unittest.TestCase):
         self.assertFalse(self.m['ROOT'].exists())
         self.assertNotIn('systemctl',self.calls)
 
-    def test_monitor_existing_services_but_reject_deployment(self):
+    def test_inspect_and_block_duplicate_or_orphaned_services(self):
         self.m['clean_host']=self.original['clean_host']
         for marker,value in [('list-unit-files','hysteria-server.service disabled'),
                              ('list-units','yunzhan-vless.service loaded inactive dead'),
-                             ('list-units','mihomo.service loaded active running'),
-                             ('wireguard','wg0'),('tables','table ip yz_wg'),
+                             ('list-units','hy2.service loaded active running'),
+                             ('tables','table ip yz_wg'),
                              ('ruleset','comment "yz-anytls-123"'),
-                             ('ss','tcp LISTEN 0 16 0.0.0.0:443 *:* users:(("xray",pid=777,fd=3))')]:
+                             ('ss','udp UNCONN 0 16 0.0.0.0:443 *:* users:(("hysteria",pid=777,fd=3))')]:
             self.m['out']=lambda *args:value if marker in args else ''
             with self.subTest(marker=marker):
-                self.assertIn('inventory|'+('hy2' if 'hysteria' in value else 'present'),self.runstep('inspect'))
+                self.assertIn('inventory|'+('hy2' if 'hysteria' in value or 'hy2.service' in value else 'present'),self.runstep('inspect'))
                 for op in ('check','install'):
                     with self.assertRaises(self.m['ServiceConflict']):self.runstep(op)
         self.assertFalse(self.calls)
         self.assertFalse(list(self.d.iterdir()))
 
+    def target(self,kind,port):
+        self.req.update(kind=kind,port=port)
+        self.m['select_protocol'](self.req)
+        self.m.update(ROOT=self.d/('yunzhan-'+kind),UNIT=self.d/('yunzhan-'+kind+'.service'),
+                      clean_host=self.original['clean_host'])
+    def host_output(self,*args):
+        if '-j' in args:return '{"nftables":[]}'
+        if 'list-unit-files' in args:return 'hysteria-server.service enabled\njp-hy2.service enabled'
+        if 'list-units' in args:return 'hysteria-server.service loaded active running'
+        if '-Hlntup' in args:return 'udp UNCONN 0 16 0.0.0.0:443 *:* users:(("hysteria",pid=1,fd=5))'
+        return ''
+    def test_anytls_alongside_external_hy2(self):
+        self.target('anytls',9443)
+        self.m['out']=self.host_output
+        self.assertIn('inventory|hy2',self.runstep('inspect'))
+        self.assertIn('eligible',self.runstep('check'))
+        self.assertFalse(self.calls)
+        commands=[]
+        def record(*args,**kwargs):
+            commands.append(args)
+            return self.fake(*args,**kwargs)
+        self.m['call']=record
+        self.assertIn('ready',self.runstep('install'))
+        self.assertIn('tcp dport 9443',(self.m['ROOT']/'firewall').read_text())
+        self.assertTrue(all('hysteria' not in str(cmd) and 'jp-hy2' not in str(cmd) for cmd in commands))
+    def test_other_services_inform_but_do_not_claim_target(self):
+        self.target('anytls',9443)
+        for marker,value in [('list-units','mihomo.service loaded active running'),
+                             ('list-units','sing-box.service loaded active running'),
+                             ('wireguard','wg0'),
+                             ('-Hlntup','tcp LISTEN 0 16 0.0.0.0:443 *:* users:(("xray",pid=777,fd=3))')]:
+            self.m['out']=lambda *args:value if marker in args else ('{"nftables":[]}' if '-j' in args else '')
+            with self.subTest(marker=marker):
+                self.assertIn('inventory|present',self.runstep('inspect'))
+                self.assertIn('eligible',self.runstep('check'))
+        self.assertFalse(self.calls)
+    def test_other_protocol_does_not_hide_target(self):
+        for kind,unit in [('hy2','hysteria-server'),('anytls','anytls-server'),('vless','vless'),('wg','wg-quick@wg0')]:
+            self.target(kind,9443)
+            self.m['out']=lambda *a:'mihomo.service enabled\n'+unit+'.service disabled' if 'list-unit-files' in a else ''
+            for op in ('check','install'):
+                with self.subTest(kind=kind,op=op),self.assertRaisesRegex(self.m['ServiceConflict'],unit):
+                    self.runstep(op)
+        self.assertFalse(self.calls)
+    def test_anytls_target_conflict_after_download(self):
+        self.target('anytls',9443)
+        def output(*args):
+            if 'curl' in self.calls and 'list-units' in args:return 'anytls.service loaded active running'
+            return self.host_output(*args)
+        self.m['out']=output
+        with self.assertRaisesRegex(self.m['ServiceConflict'],'anytls.service'):self.runstep('install')
+        self.assertNotIn('systemctl',self.calls)
+        self.assertFalse(self.m['ROOT'].exists())
+    def test_hysteria_configuration_only_reserves_hy2(self):
+        path=self.d/'config.yaml'
+        path.write_text('preserve')
+        self.m['CONFIG_PATHS']={'hy2':(str(path),)}
+        self.m['out']=lambda *a:'{"nftables":[]}' if '-j' in a else ''
+        self.target('hy2',39184)
+        with self.assertRaisesRegex(self.m['Failure'],'同协议配置'):self.runstep('check')
+        self.target('anytls',9443)
+        self.assertIn('eligible',self.runstep('check'))
+        self.assertEqual(path.read_text(),'preserve')
+    def test_managed_hy2_preflight_still_requires_proof(self):
+        self.second_node()
+        self.target('anytls',9443)
+        self.m['out']=self.host_output
+        self.assertIn('eligible',self.runstep('check'))
+        self.assertEqual(self.m['sibling_tables'],{'yz_hy2'})
+        self.req['siblings']['hy2']='f'*64
+        with self.assertRaisesRegex(self.m['Failure'],'无法核对'):self.runstep('install')
+        self.assertFalse(self.calls)
+    def test_busy_anytls_port_with_hy2(self):
+        self.target('anytls',9443)
+        self.m['udp']=self.original['udp']
+        self.m['out']=lambda *args:'LISTEN' if args==('ss','-Hltn','sport','=',':9443') else self.host_output(*args)
+        for op in ('check','install'):
+            with self.assertRaisesRegex(self.m['Failure'],'端口'):self.runstep(op)
+        self.assertFalse(self.calls)
+    def test_independent_hy2_is_not_adopted_or_reused(self):
+        old=self.second_node()
+        self.req.pop('siblings')
+        self.target('anytls',9443)
+        before={p:p.read_bytes() for p in old.iterdir()}
+        chain=dict(family='ip',name='inbound',table='yz_hy2',hook='input',policy='accept',prio=-10)
+        def output(*args):
+            if '-j' in args:return json.dumps({'nftables':[{'chain':chain}]})
+            if 'list-unit-files' in args:return 'yunzhan-hy2.service enabled'
+            if 'tables' in args:return 'table ip yz_hy2'
+            return self.host_output(*args)
+        self.m['out']=output
+        self.req['port']=39184
+        with self.assertRaisesRegex(self.m['Failure'],'端口'):self.runstep('check')
+        self.req['port']=9443
+        chain['policy']='drop'
+        with self.assertRaisesRegex(self.m['Failure'],'防火墙'):self.runstep('check')
+        chain['policy']='accept'
+        self.assertIn('eligible',self.runstep('check'))
+        self.assertIn('ready',self.runstep('install'))
+        self.assertEqual(self.m['sibling_tables'],set())
+        self.assertFalse((self.m['ROOT']/'sing-box').samefile(old/'sing-box'))
+        self.assertEqual(before,{p:p.read_bytes() for p in old.iterdir()})
     def test_lightweight_service_inventory(self):
         calls=[]
         def query(*a,**kw):

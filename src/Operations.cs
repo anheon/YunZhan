@@ -17,7 +17,7 @@ public partial class Shell {
         {"check","检查"},{"install","部署"},{"start","启动"},{"stop","停止"},{"restart","重启"},{"upgrade","更新内核"},{"repair","检查并修复"},{"remove","卸载"}};
     static string Mode(bool wide){return wide?"动态 IP · 允许任意 IPv4 来源":"固定 IP · 仅允许当前 SSH 来源";}
     public void Deploy(Machine root,Machine only=null){
-        Page("我的服务器","部署协议",root.Name+"    /    先检查，确认后才写入服务器");
+        Page("我的服务器","部署协议",root.Name+"    /    可与其他协议共存。检查通过并确认后才安装。");
         var available=root.Instances().Where(x=>!x.InUse).ToList();
         if(available.Count==0){Add(Card(Heading("没有待部署协议","已有节点可以在协议管理中检查、修复或卸载。")));Add(Lite("返回管理",()=>Hub(root)),15);return;}
         var selected=new Dictionary<Machine,CheckBox>();var ports=new Dictionary<Machine,TextBox>();
@@ -42,6 +42,8 @@ public partial class Shell {
             var chosen=available.Where(n=>selected[n].IsChecked==true).ToList();
             Engine.Check(chosen.Count>0,"请至少选择一种协议。");
             var used=new HashSet<int>(root.Instances().Where(x=>x.InUse).Select(x=>x.Port)){root.Ssh};
+            Engine.Check(!chosen.Any(n=>root.Imports.Any(x=>x.Kind==n.Kind)),"已有该协议的导入节点，请先核对已有服务，避免重复部署。");
+            foreach(var imported in root.Imports)used.Add(imported.Port);
             var values=new Dictionary<Machine,int>();
             foreach(var n in chosen){
                 int p;Engine.Check(int.TryParse(ports[n].Text,out p)&&p>=1024&&p<=65535&&used.Add(p),"请为每个协议选择独立的 1024–65535 端口，避开 SSH。");
@@ -122,7 +124,7 @@ public partial class Shell {
     string ConfirmText(Machine root,List<Machine> rows,string op,bool? wide){
         string text=root.Name+"   "+root.Host+"\n\n"+String.Join("\n",rows.Select(n=>n.Label+"   "+n.Net+" "+n.Port+
             (wide.HasValue?"   "+Mode(wide.Value):"")));
-        if(op=="install")text+="\n\n仅限空白或已有本机云栈节点的专用主机。将复用已核验的同版 sing-box，或下载并校验内核，写入独立目录、开机服务和防火墙规则。";
+        if(op=="install")text+="\n\n只安装上面列出的协议，保留其他服务。将写入独立目录、开机服务和防火墙规则。\n通用内核或自定义服务名可能无法识别协议，请确认没有重复部署，并已备份主机。";
         if(op=="upgrade")text+="\n\n将核对 sing-box 版本，已是 1.14.10 时跳过。只更新更早的稳定版，先校验下载包和现有配置，再重启所选协议。健康检查失败会尝试恢复旧内核。请先保留主机快照。";
         if(op=="repair")text+="\n\n将重新设置访问范围并重启所选服务。";
         if(wide.HasValue)text+="\n云防火墙不会自动更改。动态模式扩大公网访问范围。";
