@@ -16,7 +16,7 @@ public static partial class Engine {
         return LocalTag+m.Id+" ";
     }
     internal static List<Machine> SubscriptionNodes(Machine m){
-        var items=m.Clients().OrderBy(n=>n.Kind=="ss"?Machine.Kinds.Length:Array.IndexOf(Machine.Kinds,n.Kind)).ThenBy(n=>n.Port).ToList();
+        var items=m.Clients().Where(m.Included).OrderBy(n=>n.Kind=="ss"?Machine.Kinds.Length:Array.IndexOf(Machine.Kinds,n.Kind)).ThenBy(n=>n.Port).ToList();
         Check(items.Count>0,"还没有可加入的节点。请先检查已部署协议或导入已有节点。");
         Check(items.All(n=>n.Host==m.Host&&n.Owner==m.Id)&&
             items.Select(n=>n.Kind+"/"+n.Port).Distinct().Count()==items.Count,"请核对档案归属及重复端口。");
@@ -37,12 +37,12 @@ public static partial class Engine {
         return entry;
     }
     internal static string LocalProfile(Machine m,string previous){
-        var nodes=SubscriptionNodes(m);
+        m.CheckPolicy();var nodes=SubscriptionNodes(m);
         string tag=LocalHeader(m),prefix="YZ",group="海外",head,tail,old="";
         if(previous==null){
             head=tag+prefix+"\n"+Header(7890).Replace("\r\n","\n").Replace("proxies:\n","");
-            var routing=Routing(new List<string>()).Replace("\r\n","\n");
-            tail=routing.Substring(routing.IndexOf("dns:\n",StringComparison.Ordinal));
+            head+=Preferences;
+            tail=PolicyTail(m.RouteMode,m.RuleTemplate);
         }else{
             string s=previous.Replace("\r\n","\n");
             var first=Regex.Match(s,@"\A"+Regex.Escape(tag)+@"([a-zA-Z0-9_-]{1,32})\n");
@@ -70,8 +70,7 @@ public static partial class Engine {
             string name=a.Groups[1].Value;
             Check(aliases.Contains(name)||!(head+tail).Contains(name),"原规则仍引用 "+name+"，已保留原订阅。");
         }
-        return buf.Append("proxy-groups:\n  - name: "+group+"\n    type: select\n    proxies: ["+
-            String.Join(", ",aliases)+"]\n"+EndNodes+tail).ToString();
+        return buf.Append(PolicyGroup(group,aliases,m.SelectionMode)+EndNodes+tail).ToString();
     }
     static void LocalPath(string file){
         for(var d=new DirectoryInfo(Path.GetDirectoryName(file));d!=null;d=d.Parent)
@@ -125,13 +124,14 @@ public partial class Shell {
             string file=Engine.LocalTarget(m,profiles);
             Engine.Check(Path.GetDirectoryName(file)==profiles,"尚未关联整机订阅。");
             Engine.Check(m.Clients().Any(),"没有可用节点，旧配置仍存在，请手动核对。");
+            Engine.CheckRefresh(m);
             var old=File.ReadAllBytes(file);
             string next=Engine.LocalProfile(m,new UTF8Encoding(false,true).GetString(old).TrimStart('\uFEFF'));
             Engine.SaveLocal(file,old,next);
             history.Log(m.Id,"已更新本地订阅，请在 Clash 重新载入");
         }catch(Exception ex){MessageBox.Show("自动同步未完成，请核对原订阅。\n"+ex.Message,"云栈");}
     }
-    void SyncServer(Machine m){
+    void SyncServer(Machine m,bool replace=false){
         var nodes=Engine.SubscriptionNodes(m);
         string profiles=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "io.github.clash-verge-rev.clash-verge-rev","profiles");
@@ -139,10 +139,12 @@ public partial class Shell {
         bool linked=Path.GetDirectoryName(file)==profiles;
         byte[] old=File.Exists(file)?File.ReadAllBytes(file):null;
         string next=Engine.LocalProfile(m,old==null?null:new UTF8Encoding(false,true).GetString(old).TrimStart('\uFEFF'));
+        if(replace)next=Engine.LocalProfile(m,null);
         string summary=String.Join("\n",nodes.Select(n=>n.Label+"  "+n.Net+" "+n.Port+(n.External==null?"  云栈部署":"  已导入")));
         string note=linked?"更新现有 Clash 本地订阅的节点和选择组，保留外部分流规则。更新后请在 Clash 中重新载入该订阅。":
             "尚未检测到已关联的 Clash 本地订阅。首次使用时只需导入一次此文件。已有其他订阅时请先核对，避免重复导入。";
-        if(!Ask("整机订阅 · "+m.Name,summary+"\n\n"+note+"\n仅包含当前可用节点，原列表将被替换。文件含明文凭据，请勿分享。\n\n"+file))return;
+        if(replace)note="将重新生成完整本地文件，覆盖原有 DNS、规则、别名和其他设置。原文件会加密备份。";
+        if(!Ask("整机订阅 · "+m.Name,summary+"\n\n"+note+"\n仅包含已选的可用节点，原列表将被替换。文件含明文凭据，请勿分享。\n\n"+file))return;
         Engine.SaveLocal(file,old,next);
         history.Log(m.Id,"整机订阅 · "+nodes.Count+" 个节点");
         if(linked)MessageBox.Show("已更新原订阅。请在 Clash 中重新载入该配置，无需再次导入。","云栈");

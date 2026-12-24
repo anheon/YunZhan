@@ -18,8 +18,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("3.0.0.0")]
-[assembly:AssemblyFileVersion("3.0.0.0")]
+[assembly:AssemblyVersion("3.1.0.0")]
+[assembly:AssemblyFileVersion("3.1.0.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
@@ -172,33 +172,6 @@ public static partial class Engine {
    b.AppendLine("# YunZhan · Private profile · Never share this file");
    b.AppendLine("mixed-port: "+port+"\nallow-lan: false\nbind-address: 127.0.0.1\nipv6: false\nmode: rule\nlog-level: error\ntun:\n  enable: false");
    return b.AppendLine("proxies:").ToString();
- }
- static string Routing(List<string> aliases){
-   var b=new StringBuilder();
-   b.AppendLine(@"proxy-groups:
-  - name: 海外
-    type: select
-    proxies: ["+String.Join(", ",aliases)+@"]
-dns:
-  enable: true
-  ipv6: false
-  default-nameserver: ['https://223.5.5.5/dns-query', 'system']
-  nameserver:
-    - 'https://1.1.1.1/dns-query#海外'
-    - 'https://8.8.8.8/dns-query#海外'
-  nameserver-policy:
-    'geosite:cn,private': ['https://223.5.5.5/dns-query#DIRECT','system']
-  direct-nameserver: ['https://223.5.5.5/dns-query#DIRECT','system']
-rules:
-  - GEOSITE,private,DIRECT
-  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
-  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
-  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
-  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
-  - GEOSITE,CN,DIRECT
-  - GEOIP,CN,DIRECT,no-resolve
-  - MATCH,海外");
-   return b.ToString();
  }
  public static string Payload(Machine m,string op){
    return Script().Replace("__REQUEST_JSON__",Request(m,op));

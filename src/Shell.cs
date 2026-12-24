@@ -136,7 +136,7 @@ public partial class Shell:Window {
    var foot=Pad(V(Pad(Btn("锁定登录",()=>{
        if(busy||polling){subtitle.Text="正在连接，请在本次操作结束后锁定。";return;}
        LockLogins();subtitle.Text="已清除本次运行记住的密码和口令。";
-   },"#263D62","#DEE9FF",34,"key"),0,0,0,15),H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V3.0.0",10,"#7894BD",true),0,22)),23,10,0,24);
+   },"#263D62","#DEE9FF",34,"key"),0,0,0,15),H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V3.1.0",10,"#7894BD",true),0,22)),23,10,0,24);
    DockPanel.SetDock(foot,Dock.Bottom);sidebar.Children.Add(foot);
    nav=new StackPanel{Margin=M(14,0,14)};sidebar.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
    main=new Border{Background=B(Gray)};Grid.SetColumn(main,1);frame.Children.Add(main);

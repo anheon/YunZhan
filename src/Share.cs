@@ -131,7 +131,7 @@ public partial class Shell {
                 Actions(Lite("导出",()=>Profiles(m,client)),Lite("扫码",()=>ShowCode(client)),Lite("移除",()=>{
                     if(!Ask("移除导入记录","仅移除本地 "+client.Label+" "+client.Port+"，远端服务和已有备份不受影响。"))return;
                     var old=m.Imports;m.Imports=old.Where(x=>x!=item).ToList();
-                    try{Persist();}catch{m.Imports=old;throw;}ImportPage(m);
+                    try{Persist();}catch{m.Imports=old;throw;}AutoProfile(m);ImportPage(m);
                 }))),White,14),10);
         }
     }
@@ -154,7 +154,7 @@ public partial class Shell {
             Engine.Check(nodes.Contains(m),"服务器档案已变更，请重新选择。");
             var old=m.Imports;m.Imports=new List<ClientNode>(old){node};
             try{Persist();}catch{m.Imports=old;throw;}
-            banner="已导入 "+client.Label+"，仅保存本地连接信息。";Hub(m);
+            AutoProfile(m);banner="已导入 "+client.Label+"，仅保存本地连接信息。";Hub(m);
         });
         var trust=node.Kind=="vless"?"使用 Reality 公钥":node.Pin==""?"连接时校验域名及证书":"已绑定证书指纹";
         panel.Children.Add(Card(V(Heading(client.Label+"   /   "+client.Net+" "+client.Port,
