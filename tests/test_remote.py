@@ -1422,6 +1422,63 @@ class Remote(unittest.TestCase):
         with contextlib.redirect_stdout(capture):self.m['batch'](stream)
         self.assertEqual(seen,[('wg','udp','yunzhan-wg.service',0),('anytls','tcp','yunzhan-anytls.service',0)])
         self.assertEqual(capture.getvalue().splitlines(),['YZ1|error|fail','YZ1|end|1','YZ1|end|2'])
+    def test_feed_reader_and_unit(self):
+        compile(self.m['FEED_APP'],'reader','exec')
+        unit=self.m['feed_unit'](dict(domain='feed.example.org',serial='13'))
+        self.assertIn(b'DynamicUser=yes',unit)
+        self.assertIn(b'privkey13.pem',unit)
+        self.assertIn(b'NoNewPrivileges=yes',unit)
+        for domain in ['../../etc','x.org\nExecStart=/tmp/test','localhost','feed.%i']:
+            with self.assertRaises(self.m['Failure']):
+                self.m['feed_unit'](dict(domain=domain,serial='1'))
+
+    def test_feed_batch_size(self):
+        seen=[]
+        self.m['main']=lambda data:seen.append(data['act'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.m['batch'](io.BytesIO(b'{"act":"feed","kind":"hy2","profile":"'+b'a'*32000+b'"}\n'))
+        self.assertEqual(seen,['feed'])
+        with self.assertRaises(self.m['Failure']):
+            self.m['batch'](io.BytesIO(b'{"act":"feed","kind":"hy2","profile":"'+b'a'*262144+b'"}\n'))
+
+    def test_feed_conflicts_and_wireguard(self):
+        import base64
+        self.m.update(feed_safe=lambda *a:True,feed_current=lambda owner:None)
+        args=dict(operation='publish',id='e'*32,expected='f'*32,revision='a'*32,domain='feed.example.org',
+                  port=10443,devices=['b'*64],profile=base64.b64encode(
+                      b'mode: rule\nproxies:\n  - type: wireguard\nproxy-groups:\nrules:\n').decode())
+        with self.assertRaisesRegex(self.m['Failure'],'版本'):self.m['feed_manager'](args)
+        args['expected']=''
+        with self.assertRaisesRegex(self.m['Failure'],'内容'):self.m['feed_manager'](args)
+        args['devices']*=2
+        with self.assertRaisesRegex(self.m['Failure'],'设备'):self.m['feed_manager'](args)
+        self.assertFalse(self.calls)
+
+    def test_feed_revoke_keeps_profile_and_rolls_back(self):
+        # Simulated systemd. Use only the disposable test folder.
+        import base64
+        cfg=dict(owner='a'*32,domain='feed.example.org',port=10443,serial='1',revision='b'*32,devices=['e'*64,'f'*64],
+                 profile=base64.b64encode(b'mode: rule\nproxies:\nproxy-groups:\nrules:\n').decode())
+        folder=self.d/'reader'
+        folder.mkdir()
+        original=json.dumps(cfg).encode()
+        (folder/'data').write_bytes(original)
+        unit=self.d/'reader.service'
+        unit.write_bytes(self.m['feed_unit'](cfg))
+        self.m.update(FEED_DIR=folder,FEED_UNIT=unit,feed_safe=lambda *a:True,feed_current=lambda owner:cfg,
+                      feed_credentials=lambda *a:'1',stable_state=lambda *a:'active',feed_reply=lambda value:value)
+        def fail(*a):raise self.m['Failure']('TLS')
+        self.m['feed_test']=fail
+        args=dict(operation='devices',id=cfg['owner'],expected=cfg['revision'],revision='c'*32,domain=cfg['domain'],
+                  host='192.0.2.1',port=10443,devices=['f'*64],profile='')
+        with self.assertRaisesRegex(self.m['Failure'],'TLS'):self.m['feed_manager'](args)
+        self.assertEqual((folder/'data').read_bytes(),original)
+        self.m['feed_test']=lambda *a:None
+        self.m['feed_manager'](args)
+        new=json.loads((folder/'data').read_bytes())
+        self.assertEqual(new['devices'],['f'*64])
+        self.assertEqual(new['profile'],cfg['profile'])
+
     def test_incomplete_or_invalid_request(self):
         self.m['main']=lambda data:self.fail('bad request executed')
         for msg in [b'{"kind":"wg"}',b'{"kind":"../wg"}\n',b' '*16384+b'\n']:

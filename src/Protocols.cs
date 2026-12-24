@@ -41,6 +41,7 @@ public partial class Machine {
     }
     public Machine DeepCopy(){
         var m=Copy();
+        m.Feed=Feed==null?null:Feed.Copy();m.NextFeed=NextFeed==null?null:NextFeed.Copy();
         m.ExcludedClients=new List<string>(ExcludedClients);m.Imports=new List<ClientNode>(Imports);m.Bindings=new List<BindingRecord>(Bindings);
         m.Extra=Extra.Select(x=>x.Copy()).ToList();m.Instances(false);
         return m;
@@ -58,7 +59,7 @@ public static partial class Engine {
         Validate(root);
         Check(root.Kind=="hy2"&&root.Extra!=null&&root.Extra.Count<=3,"服务器档案格式不正确。");
         foreach(var n in root.Extra)Check(n!=null&&n.Extra!=null&&n.Extra.Count==0&&String.IsNullOrEmpty(n.ProtectedKey)&&Machine.Kinds.Contains(n.Kind),"未知协议。");
-        root.CheckPolicy();root.ValidateImports();root.ValidateModes();
+        root.CheckFeed();root.CheckPolicy();root.ValidateImports();root.ValidateModes();
         Check(root.Extra.All(x=>x.Imports!=null&&x.Imports.Count==0),"导入节点只能保存到服务器档案。");
         var list=root.Instances(false);
         Check(list.Where(n=>n.InUse&&n.Net=="TCP").All(n=>n.Port!=root.Ssh),"已有节点端口与 SSH 端口冲突。");
