@@ -867,19 +867,77 @@ public class Test {
     var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(image));
     using(var f=File.Create(Path.Combine(root,s+".png")))enc.Save(f);
  }
+ static void TestImports(){
+    var host=Machine.New();host.Host="1.1.1.1";host.Name="测试服务器";
+    host.ImportAccount="one";host.ImportSource="sing";string result=null;
+    using(var b=new Engine.Batch(()=>Fake("batchNode")))b.Run(host,"import-node",x=>result=x,null);
+    var node=Engine.DecodeNode(result,"hy2","example.org");
+    Req(node.Port==443&&node.Secret=="mock-only");
+    MustFail(()=>Engine.DecodeNode(result,"anytls","example.org"));
+    MustFail(()=>Engine.DecodeNode(result,"hy2",""));
+    using(var b=new Engine.Batch(()=>Fake("batchNodeTwice")))MustFail(()=>b.Run(host,"import-node",x=>{},null));
+    foreach(string kind in new[]{"hy2","anytls","vless"}){
+        var p=new ClientNode{Port=kind=="hy2"?443:kind=="anytls"?9443:8443,Kind=kind,Sni="example.org",
+            Secret="test @:/?#&%'密碼",Pin=new string('b',64)};
+        if(kind=="vless"){p.Secret=Guid.Empty.ToString();p.PublicKey=new string('A',43);p.ShortId="aabb";p.Pin="";}
+        if(kind=="hy2")p.Obfs="a%&'b";
+        var m=p.AsClient(host);var uri=ClientNode.Link(m);
+        var parsed=ClientNode.ParseLink(uri,host.Host);
+        Req(parsed.Yaml()==p.Yaml()&&uri.IndexOf("insecure")<0);
+        if(kind!="vless")Req(uri.Contains(kind=="hy2"?"pinSHA256=":"hpkp=")&&!uri.Contains(" @"));
+        MustFail(()=>ClientNode.ParseLink(uri,"8.8.8.8"));
+        MustFail(()=>ClientNode.ParseLink(uri.Replace("?sni","?insecure=1&sni"),host.Host));
+        MustFail(()=>ClientNode.ParseLink(uri.Replace("?sni","?sni=wrong&sni"),host.Host));
+        MustFail(()=>ClientNode.ParseLink(uri.Replace("?sni","?unsupported=1&sni"),host.Host));
+        var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(Shell.CodeImage(uri)));
+        using(var f=File.Create(Path.Combine(root,"qr-"+kind+".png")))png.Save(f);
+        File.WriteAllText(Path.Combine(root,"qr-"+kind+".txt"),uri,new UTF8Encoding(false));
+        host.Imports.Add(parsed);
+    }
+    var rows=new List<Machine>{host};
+    var path=Path.Combine(root,"imported.db");
+    Engine.Save(path,rows);
+    Req(!Encoding.UTF8.GetString(File.ReadAllBytes(path)).Contains("test @"));
+    var copy=Engine.Read(path).Single();
+    Req(copy.Imports.Count==3&&copy.Instances().All(m=>!m.InUse)&&copy.Clients().Count()==3);
+    var yaml=Engine.Bundle(copy.Clients());
+    Req(yaml.Contains("type: anytls")&&yaml.Contains("type: vless")&&yaml.Contains("type: hysteria2")&&yaml.Contains("%''密碼"));
+    var client=copy.Clients().First();
+    using(var b=new Engine.Batch(()=>{throw new Exception("Unexpected connection");})){
+        try{b.Run(client,"check",x=>{},null);Req(false);}catch(InvalidOperationException e){Req(e.Message.Contains("没有远端管理权限"));}
+    }
+    var edit=host.DeepCopy();edit.Host="8.8.8.8";MustFail(()=>Engine.Upsert(rows,host,edit));
+    var dest=Path.Combine(root,Guid.NewGuid().ToString("N")+".yzbak");
+    Engine.ExportBackup(dest,rows);Req(Engine.Read(dest).Single().Imports.Count==3);File.Delete(dest);
+    host.Imports.Add(host.Imports[0]);MustFail(()=>Engine.Save(path,rows));
+    var normal=Machine.New();normal.Name="fixture";normal.Host=host.Host;normal.State="已部署";normal.Pin=new string('c',64);
+    Req(ClientNode.Link(normal).Contains("pinSHA256="+normal.Pin));
+    normal.Kind="anytls";Req(ClientNode.Link(normal).Contains("hpkp="+normal.Pin));
+    normal.Kind="wg";MustFail(()=>ClientNode.Link(normal));
+    var oldHome=Engine.Home;
+    try{
+        Engine.Home=Path.Combine(root,"import-ui");
+        var clean=Machine.New();clean.Name="测试服务器";clean.Host=host.Host;
+        window.ImportFlowTest(clean,File.ReadAllText(Path.Combine(root,"qr-hy2.txt")),name=>Snap(name));
+        Req(Engine.Read(Engine.StorePath).Single().Imports.Single().Kind=="hy2");
+    }finally{Engine.Home=oldHome;}
+    window.ImportPage(copy);Snap("imports");Snap("imports-small",925,610);
+    window.Profiles(copy);Snap("share");Snap("share-small",925,610);
+    Console.WriteLine("Import SSH frames, DPAPI persistence, export, URI round trips, QR and isolation OK");
+ }
  static void TestGuide(){
     var original=ui;
     try{
         var guide=new Shell.GuideView();ui=guide.Root;
-        Req(guide.Selected=="快速上手"&&guide.Matches==15);
+        Req(guide.Selected=="快速上手"&&guide.Matches==16);
         Snap("guide",920,720);Snap("guide-small",665,470);
         foreach(var name in guide.Titles){guide.Select(name);Req(guide.Selected==name);}
         guide.Search.Text="passPHRASE";Req(guide.Matches>=2);
         guide.Search.Text="权限过宽";Req(guide.Matches>=2);
         Snap("guide-search",900,640);
-        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==15);
+        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==16);
         guide.Search.Text="yz_no_such_topic";Req(guide.Selected==null&&guide.Matches==0);
-        guide.Select("添加服务器");Req(guide.Matches==15&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
+        guide.Select("添加服务器");Req(guide.Matches==16&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
         Console.WriteLine("Embedded guide: chapters, search, no results and reset OK");
     }finally{ui=original;}
  }
@@ -901,7 +959,14 @@ public class Test {
            int i=0;string line;
            while((line=input.ReadLine())!=null){
                i++;
-               if(op.StartsWith("batchHost")){
+               if(op.StartsWith("batchNode")){
+                   var req=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(line);
+                   if(req.Count!=4||req["act"]!="import-node"||req["source"]!="sing"||req["kind"]!="hy2"||req["account"]!="one")return 8;
+                   string payload=Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"Kind\":\"hy2\",\"Port\":443,\"Secret\":\"mock-only\"}"));
+                   w.WriteLine("YZ1|node|"+payload);
+                   if(op=="batchNodeTwice")w.WriteLine("YZ1|node|"+payload);
+               }
+               else if(op.StartsWith("batchHost")){
                    var request=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(line);
                    if(i>2||request.Count!=(i==1?2:3)||request["act"]!=(i==1?"inspect":"stats")||request["kind"]!="hy2")return 6;
                    if(i==1)w.WriteLine("YZ1|inventory|"+(op=="batchHostNoSample"?"hy2":op.Substring(9)));
@@ -1014,7 +1079,7 @@ public class Test {
     window.Profiles(demo);Snap("export");
     window.RunGroup(demo,new List<Machine>{demo},"remove");Pump();
     Req(!demo.InUse&&all.Skip(1).All(n=>n.Ready));
-    window.testGroup=false;Req(window.PollingTest(server));TestRecheckAndRecovery();TestUpdates();TestIdentity();TestLoginMemory();TestServices();TestSshSecret();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
+    window.testGroup=false;TestImports();Req(window.PollingTest(server));TestRecheckAndRecovery();TestUpdates();TestIdentity();TestLoginMemory();TestServices();TestSshSecret();TestInspect();TestClockCorrection();TestHistoryTransactions();TestDownload();TestReviewFixes();TestV2();
    Req(Engine.Read(home).Count==1);
    Console.WriteLine("Render + simulated check/install/repair/remove OK");
    return 0;
@@ -1022,6 +1087,33 @@ public class Test {
  }
 }
 public partial class Shell {
+ static IEnumerable<T> Descendants<T>(DependencyObject parent) where T:DependencyObject {
+    for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++){
+        var child=VisualTreeHelper.GetChild(parent,i);
+        if(child is T)yield return (T)child;
+        foreach(var item in Descendants<T>(child))yield return item;
+    }
+ }
+ internal void ImportFlowTest(Machine m,string link,Action<string> snap){
+    var previous=nodes;nodes=new List<Machine>{m};
+    try{
+        ImportPage(m);snap("import-start");
+        var source=Descendants<ComboBox>(panel).First();
+        source.SelectedIndex=4;snap("import-ssh");
+        source.SelectedIndex=0;snap("import-start");
+        var field=Descendants<PasswordBox>(panel).Single();
+        field.Password=link;
+        Action<string> click=label=>{
+            var btn=Descendants<Button>(panel).First(b=>b.Content is TextBlock&&((TextBlock)b.Content).Text==label);
+            btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        };
+        click("读取并预览");snap("import-preview");
+        Engine.Check(field.Password==""&&m.Imports.Count==0,"预览不可自动导入");
+        Engine.Check(!Descendants<TextBlock>(panel).Any(t=>t.Text.Contains("密碼")),"预览出现明文");
+        click("加密保存");snap("import-complete");
+        Engine.Check(m.Imports.Count==1&&!m.InUse,"导入结果异常");
+    }finally{nodes=previous;}
+ }
  internal Machine MonitorOnlyTest(){
     var m=Machine.New();m.Name="东京 · 示例服务器";m.Host="192.0.2.10";m.Inventory="hy2";m.OS="Debian 13 · x86_64";
     m.Watched.Add("unit|ssh.service");m.Watched.Add("unit|hysteria-server.service");

@@ -143,6 +143,7 @@ public partial class Shell {
                  catch(Exception ex){Error(ex);}
             }),Lite("编辑档案",()=>Edit(m))));
         if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
+        Add(ImportActions(m,true),10);
         var metrics=V();Add(metrics,14);
         paint=delegate{
             metrics.Children.Clear();
@@ -169,6 +170,7 @@ public partial class Shell {
         Add(Actions(list.Any(x=>!x.InUse)?Btn("部署协议",()=>Deploy(m),Blue,White,40,"plus"):Btn("批量管理",()=>Batch(m),Blue,White,40,"box"),Lite("网络测速",()=>Bench(m),"speed"),
             Lite("导出配置",()=>Profiles(m),"down"),Lite("监控与记录",()=>Monitor(m),"pulse")));
         if(m.Memo!="")Add(T(m.Memo,13,Muted),8);
+        Add(ImportActions(m,false),8);
         Add(Split(T("协议管理",18,Ink,true),list.Any(x=>x.InUse)?(UIElement)Btn("全部检查",()=>RunGroup(m,list.Where(n=>n.InUse).ToList(),"check"),Gray,Blue,34,"check"):T("选择协议开始部署",13,Muted)),14);
         foreach(var n in list){
             string hint=n.Ready?"已部署":n.Pending?"待确认":n.InUse?n.State:n.Eligible?"可部署":n.State=="已卸载"?"未部署":"未核实";
