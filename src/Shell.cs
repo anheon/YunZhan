@@ -86,16 +86,18 @@ public partial class Shell:Window {
  }
  static Button Lite(string text,Action act,string i=null){return Btn(text,act,"#EAF1FF",Blue,40,i);}
  static void Error(Exception ex){MessageBox.Show(ex.Message,"云栈 · 操作未完成",MessageBoxButton.OK,MessageBoxImage.Warning);}
- bool Ask(string title,string text){return MessageBox.Show(this,text,title,MessageBoxButton.OKCancel,MessageBoxImage.Warning,MessageBoxResult.Cancel)==MessageBoxResult.OK;}
+ bool Ask(string title,string text){
+#if TEST
+    if(testGroup)return true;
+#endif
+    return MessageBox.Show(this,text,title,MessageBoxButton.OKCancel,MessageBoxImage.Warning,MessageBoxResult.Cancel)==MessageBoxResult.OK;}
  static FrameworkElement Heading(string s,string desc){return V(T(s,19,Ink,true),Pad(T(desc,13,Muted),0,6));}
  static UIElement Tip(string s){return Pad(Card(Cols(new[]{1.0,22},Glyph("ring",Blue),T(s,13,"#37598E")),"#EDF4FF",15,10,false),0,16);}
- static UIElement Item(string num,string title,string sub){var n=Card(T(num,13,Blue,true),"#EAF2FF",8,8,false);n.VerticalAlignment=VerticalAlignment.Top;return Pad(Cols(new[]{1.0,16},n,Pad(V(T(title,15,Ink,true),Pad(T(sub,13,Muted),0,5)),12)),0,15);}
  Grid frame=new Grid();
  StackPanel panel,nav;
  TextBlock subtitle;
  Border main;
  List<Machine> nodes;
- Machine example=Machine.Example();
  bool busy;
  IdentityEditor identityEditor;
  string active="首页总览";
@@ -131,15 +133,21 @@ public partial class Shell:Window {
    var brand=Pad(H(Brand(),Pad(V(T("云栈",23,White,true),T("VPS  ASSISTANT",10,"#93B2E1",true)),12)),23,27,0,33);
    DockPanel.SetDock(brand,Dock.Top);sidebar.Children.Add(brand);
    var lockInfo=Pad(V(Pad(T("本地保险箱",13,"#DEE9FF",true),0,0,0,6),T("Windows 账号加密",11,"#94ADD0")),10,0);
-   var foot=Pad(V(H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.2.3",10,"#7894BD",true),0,22)),23,10,0,24);
+   var foot=Pad(V(Pad(Btn("锁定登录",()=>{
+       if(busy||polling){subtitle.Text="正在连接，请在本次操作结束后锁定。";return;}
+       LockLogins();subtitle.Text="已清除本次运行记住的密码和口令。";
+   },"#263D62","#DEE9FF",34,"key"),0,0,0,15),H(Glyph("shield","#62DFC0",21),lockInfo),Pad(T("YUNZHAN     /     V2.3.1",10,"#7894BD",true),0,22)),23,10,0,24);
    DockPanel.SetDock(foot,Dock.Bottom);sidebar.Children.Add(foot);
    nav=new StackPanel{Margin=M(14,0,14)};sidebar.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
    main=new Border{Background=B(Gray)};Grid.SetColumn(main,1);frame.Children.Add(main);
    Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){if(busy){e.Cancel=true;MessageBox.Show("操作正在进行中，请等待完成。","云栈");}};
+   PreviewKeyDown+=delegate(object sender,KeyEventArgs e){
+       if(e.Key==Key.F1){e.Handled=true;try{Help();}catch(Exception ex){Error(ex);}}
+   };
    Home();
  }
  void TitleWindow(){
-   Title="云栈 2.2  ·  VPS 助手";Width=Math.Min(1140,SystemParameters.WorkArea.Width-30);Height=Math.Min(792,SystemParameters.WorkArea.Height-26);MinWidth=925;MinHeight=575;WindowStartupLocation=WindowStartupLocation.CenterScreen;
+   Title="云栈 2.3  ·  VPS 助手";Width=Math.Min(1140,SystemParameters.WorkArea.Width-30);Height=Math.Min(792,SystemParameters.WorkArea.Height-26);MinWidth=925;MinHeight=575;WindowStartupLocation=WindowStartupLocation.CenterScreen;
    FontFamily=new FontFamily("Microsoft YaHei UI,Microsoft YaHei,Segoe UI");UseLayoutRounding=true;TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);Background=B(Gray);
  }
  static UIElement Brand(){
@@ -152,19 +160,17 @@ public partial class Shell:Window {
     var btn=Btn(H(Glyph(icon,col,19),Pad(T(section,14,col,on),13)),fn,on?"#2B63E9":Navy,col,45);
     btn.HorizontalAlignment=HorizontalAlignment.Stretch;btn.HorizontalContentAlignment=HorizontalAlignment.Left;nav.Children.Add(Pad(btn,0,1,0,5));
  }
- bool demoPage;
- void Page(string section,string title,string sub,Machine context=null){
+ void Page(string section,string title,string sub){
    identityEditor=null;
    updateView=null;
-   demoPage=context!=null&&context.Demo;
    ReleaseMonitor();watching=null;paint=null;active=section;nav.Children.Clear();
    nav.Children.Add(Pad(T("管理",11,"#809ABF",true),16,0,0,12));
    Link("首页总览","home",Home);Link("我的服务器","server",Servers);Link("网络测速","speed",SpeedPage);
    Link("数据中心","backup",Backup);
-   Link("软件设置","shield",Settings);
+   Link("软件设置","shield",Settings);Link("使用说明","guide",Help);
 
    var body=new DockPanel{Margin=M(30,25,30,0),MaxWidth=1240};
-   var right=section=="首页总览"?(UIElement)Btn("使用指南",Help,White,Muted,36,"guide"):Btn("返回首页总览",Home,White,Muted,36,"back");
+   var right=section=="首页总览"?(UIElement)Btn("使用说明   F1",Help,White,Muted,36,"guide"):Btn("返回首页总览",Home,White,Muted,36,"back");
    subtitle=T(sub,13,Muted);
    var bar=Split(V(T(title,25,Ink,true),Pad(subtitle,0,5)),right);
    DockPanel.SetDock(bar,Dock.Top);body.Children.Add(Pad(bar,0,0,0,20));
@@ -186,18 +192,18 @@ public partial class Shell:Window {
    hero.SizeChanged+=delegate{art.Width=Math.Min(397,Math.Max(245,hero.ActualWidth-310));};
    var badge=H(new Ellipse{Width=6,Height=6,Fill=B("#73F3E5")},Pad(T("HY2    /    WireGuard    /    VLESS    /    AnyTLS",12,"#D4F6FF",true),8));
    var heroText=V(badge,Pad(T("从一台 VPS 开始",29,White,true),0,10),Pad(T("添加服务器查看监控，按需部署协议。",14,"#E4F0FF"),0,6),
-      Pad(H(Btn("添加服务器",()=>Edit(null),White,"#1A54DB",40,"plus"),Pad(Btn("离线演示",()=>Hub(example),"#364FBD",White,40,"play"),12)),0,20));
+      Pad(Btn("添加服务器",()=>Edit(null),White,"#1A54DB",40,"plus"),0,20));
    heroText.VerticalAlignment=VerticalAlignment.Center;heroText.HorizontalAlignment=HorizontalAlignment.Left;
    hero.Children.Add(Pad(heroText,29));
    var outer=Card(hero,Blue,0,18,false);outer.Background=new LinearGradientBrush((Color)ColorConverter.ConvertFromString("#1D4AD4"),(Color)ColorConverter.ConvertFromString("#2688F9"),20);
    Add(outer);
    Add(Split(H(T("我的服务器",18,Ink,true),Pad(Chip(nodes.Count.ToString()),9)),Btn("全部服务器",Servers,Gray,Blue,32,"arrow")),20);
    {
-      var row=Split(H(Tile("server",Muted,"#EFF4FB",46),Pad(V(T("还没有添加服务器",15,Ink,true),Pad(T("添加服务器即可查看监控，无需部署协议。",13,Muted),0,6)),15)),Lite("准备清单",Help,"guide"));
+      var row=Split(H(Tile("server",Muted,"#EFF4FB",46),Pad(V(T("还没有添加服务器",15,Ink,true),Pad(T("添加服务器即可查看监控，无需部署协议。",13,Muted),0,6)),15)),Lite("准备清单",()=>OpenGuide("添加服务器"),"guide"));
       Add(Card(row,White,21),10);
    }
    Add(T("常用工具",18,Ink,true),22);
-   Add(Cols(new[]{1d,1,1},Pad(Tool("pulse","连接检查","检查系统与端口",Blue,"#E9F1FF",()=>Pick(Hub)),0,0,6),
+   Add(Cols(new[]{1d,1,1},Pad(Tool("pulse","连接检查","检查系统与端口",Blue,"#E9F1FF",()=>Pick()),0,0,6),
        Pad(Tool("speed","下载测速","验证节点实际速度","#00866C","#DCF8F0",SpeedPage),6,0,6),
        Pad(Tool("backup","加密备份","在本机保存档案","#8056DC","#F0EAFF",Backup),6)),12);
  }
@@ -206,13 +212,18 @@ public partial class Shell:Window {
     b.HorizontalAlignment=HorizontalAlignment.Stretch;b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.Padding=M(18,0,18);
     return Card(b,White,0);
  }
- void Servers(){Pick(Hub);}
+ void Servers(){Pick();}
  static TextBox Field(string val,int max=88){
    var t=new TextBox{Text=val,FontSize=14,MaxLength=max,Height=40,VerticalContentAlignment=VerticalAlignment.Center,Padding=M(12,0,8,0),BorderBrush=B("#D7E1F1"),Background=B("#F8FAFE"),Foreground=B(Ink)};
    return t;
  }
  static StackPanel Labeled(string name,UIElement field){return V(Pad(T(name,13,Ink,true),0,0,0,7),field);}
- void Persist(){Engine.Save(Engine.StorePath,nodes);}
+ void Persist(){
+#if TEST
+    if(testGroup)return;
+#endif
+    Engine.Save(Engine.StorePath,nodes);
+ }
  void Edit(Machine existing){
     var m=existing==null?Machine.New():existing.DeepCopy();
     Page("我的服务器",existing==null?"添加服务器":"编辑档案",existing==null?
@@ -242,6 +253,7 @@ public partial class Shell:Window {
        bool loginChanged=added||existing.Ssh!=m.Ssh||existing.Lightsail!=m.Lightsail||
            existing.LoginMode!=m.LoginMode||existing.KeyFile!=m.KeyFile||existing.InlineKey!=m.InlineKey||
            (!String.IsNullOrEmpty(m.KeyFile)&&identity.FileUpdated);
+       if(loginChanged&&existing!=null)LoginMemory.Forget(existing);
        var sample=loginChanged?await Inspect(next[0],added):null;
        Engine.Snapshot(nodes);Engine.Save(Engine.StorePath,next);nodes=next;
        history.Log(next[0].Id,existing==null?"添加服务器":"编辑服务器");
@@ -274,7 +286,7 @@ public partial class Shell:Window {
  }
  void StoreReading(Machine m,Sample sample){
     if(sample==null){problems[m.Id]="主机已连接，暂未取得监控数据，请手动刷新。";return;}
-    try{history.Record(m.Id,sample);problems.Remove(m.Id);}
+    try{history.Record(m.Id,sample);RememberListing(m,sample);problems.Remove(m.Id);}
     catch(Exception){problems[m.Id]="监控数据未能写入本机历史库，请手动刷新。";}
  }
  async Task<Sample> Inspect(Machine candidate,bool inventory){
@@ -290,29 +302,6 @@ public partial class Shell:Window {
  }
  void Busy(bool value){
     busy=value;nav.IsEnabled=!value;main.IsEnabled=!value;
- }
- public void Help(){
-    Page("使用指南","使用指南","云栈 2.2.3   /   Windows x64");
-    Add(Card(V(Heading("四协议入门","添加后即可监控。如需部署，请手动选择协议并确认。"),
-      Item("1","自由组合","HY2 与 WireGuard 使用 UDP。VLESS 与 AnyTLS 使用 TCP。VLESS 需要获授权的 TLS 1.3 站点。"),
-      Item("2","查看运行情况","在服务器详情选择监控。添加时采集首个样本，之后可手动刷新或开启自动监控。"),
-      Item("3","迁移与备份","在数据中心中保存本机备份或密码迁移包。请另行保管 SSH 私钥文件。"))));
-    Add(Card(V(Heading("开源许可与源码","© 2026 YunZhan contributors  ·  AGPL-3.0-only  ·  本软件不提供担保。可按许可证条款修改和再分发。"),
-      Pad(H(Lite("查看许可",()=>Process.Start("https://www.gnu.org/licenses/agpl-3.0.html")),
-        Pad(Lite("定位源码包",()=>{
-          string zip=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SOURCE.zip");
-          Engine.Check(File.Exists(zip),"发行包的 SOURCE.zip 位于程序目录。自行编译时，请查看构建所用的源码目录。");
-          Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),"/select,\""+zip+"\"");
-        }),12)),0,14))));
-    Add(Card(V(Heading("首次使用","先在首页总览试用离线演示。真实部署仅面向自己有权管理的干净主机。"),
-      Item("1","准备主机","推荐全新 Debian 12 / 13，需有公网 IPv4、systemd、Python 3.11+、curl、tar、ip、nft、ss 与 OpenSSL。Lightsail Debian 请勾选 admin 登录并选择区域私钥，其他主机使用 root。"),
-      Item("2","保存档案并检查","填写地址和端口，选择 SSH 私钥文件或账号密码登录。首次连接时核对 SSH 指纹。已有服务不会阻止添加。管理原有云栈服务请使用原档案或恢复备份。"),
-      Item("3","确认部署","服务端从官方 GitHub 下载固定版本 sing-box 并校验 SHA-256。检查失败不会替换已有服务。请按访问模式核对云防火墙的入站范围。"),
-      Item("4","使用配置","导出 YAML 并在 Clash Verge 订阅页作为本地文件导入。选择这个订阅和规则模式。不要覆盖旧订阅，配置文件含节点密码。"))),16);
-    Add(Card(V(Heading("排查与清理","先检查防火墙、安全组和当前公网 IPv4 是否发生变化。"),
-     Item("5","换了网络","固定 IP 模式可用「检查并修复」更新白名单。在协议管理中可勾选动态 IP 后确认修复，切换无需重装，云端安全组仍需单独核对。"),
-      Item("6","卸载节点","移除 Windows 应用会保留本地档案和远端服务。若要停用节点，请先在对应档案中选择「卸载节点」。"),
-     Item("7","退出与隐私","关闭软件即停止监控，无遥测。节点默认随服务器启动。测速会访问 Cloudflare，自动监控可在设置中关闭。"))),16);
  }
 }
 static class Program{

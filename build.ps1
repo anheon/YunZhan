@@ -10,7 +10,7 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $flags = @(
         '/nologo','/platform:x64','/optimize+','/codepage:65001',
-        '/resource:src\remote.py,remote.py','/resource:src\Art.xaml,Art.xaml',
+        '/resource:docs\guide.md,guide.md','/resource:src\remote.py,remote.py','/resource:src\Art.xaml,Art.xaml',
         '/win32icon:src\YunZhan.ico','/r:System.Web.Extensions.dll',
         '/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Security.dll','/r:System.Xaml.dll','/r:System.IO.Compression.dll',
         "/r:$framework\WPF\WindowsBase.dll",
@@ -22,7 +22,7 @@ try {
     if ($LASTEXITCODE) { throw 'Application compilation failed.' }
     if ($Test) {
         New-Item -ItemType Directory -Force -Path 'build\test' | Out-Null
-        & $csc @flags /target:exe /main:YunZhan.Test /out:build\test\Verify.exe src\*.cs tests\Test.cs
+        & $csc @flags /target:exe /define:TEST /main:YunZhan.Test /out:build\test\Verify.exe src\*.cs tests\Test.cs
         if ($LASTEXITCODE) { throw 'Test compilation failed.' }
         & .\build\test\Verify.exe
         if ($LASTEXITCODE) { throw 'Windows verification failed.' }

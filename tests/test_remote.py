@@ -303,6 +303,42 @@ class Remote(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertFalse(list(self.d.iterdir()))
 
+    def test_lightweight_service_inventory(self):
+        calls=[]
+        def query(*a,**kw):
+            calls.append(a)
+            value=''
+            if 'list-unit-files' in a:value='ssh.service enabled\ncups.service disabled\ncustom.service static\n'
+            if 'list-units' in a:value='ssh.service loaded active running SSH\ncustom.service loaded failed failed Custom\n'
+            if a[0]=='ss':value='tcp LISTEN 0 128 *:22 *:* users:(("sshd",pid=124,fd=4))'
+            if a[0]=='ps':value='124 2048 sshd'
+            return types.SimpleNamespace(stdout=value.encode())
+        self.m['call']=query
+        with patch('shutil.which',return_value=None),contextlib.redirect_stdout(io.StringIO()) as capture:
+            self.m['service_details']()
+        text=capture.getvalue()
+        for row in ['unit|ssh.service|active|enabled','unit|cups.service|inactive|disabled','unit|custom.service|failed|static',
+                    'port|*:22|tcp|sshd','process|sshd|124|2','listing|ok']:
+            self.assertIn(row,text)
+        self.assertTrue(all(c[0] in ('systemctl','ss','ps') for c in calls))
+        self.assertFalse(any('args' in str(c) for c in calls))
+    def test_service_details_failure_is_partial(self):
+        def fail(*a,**kw):raise self.m['Failure']('unavailable')
+        self.m['call']=fail
+        with patch('shutil.which',return_value=None),contextlib.redirect_stdout(io.StringIO()) as capture:
+            self.m['service_details']()
+        self.assertIn('listing|files,ports,process,units',capture.getvalue())
+    def test_containers_use_local_endpoints(self):
+        calls=[]
+        def query(*a,**kw):
+            calls.append(a)
+            return types.SimpleNamespace(stdout=b'web|running\n' if a[0] in ('docker','podman') else b'123')
+        self.m['call']=query
+        with patch('shutil.which',return_value='present'),patch.object(Path,'is_socket',return_value=True),contextlib.redirect_stdout(io.StringIO()) as capture:
+            self.m['service_details']()
+        for name in ('docker','podman'):
+            self.assertIn(name+'|web|running',capture.getvalue())
+            self.assertTrue(any(c[0]==name and 'ps' in c and any(x.startswith('unix://') for x in c) for c in calls))
     def test_existing_hy2_allows_monitoring_without_host_writes(self):
         self.m['TESTLOCK'].open=lambda *a:self.fail('unexpected lock')
         self.m['manage']=lambda *a:self.fail('unexpected protocol operation')

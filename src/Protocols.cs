@@ -15,7 +15,7 @@ public partial class Machine {
     public int LimitGB;
     public List<Machine> Extra=new List<Machine>();
     [ScriptIgnore] public Dictionary<string,string> Siblings=new Dictionary<string,string>();
-    [ScriptIgnore] public bool InUse { get {return HasProfile||Pending||Demo&&(Ready||State=="已停止");} }
+    [ScriptIgnore] public bool InUse { get {return HasProfile||Pending;} }
     [ScriptIgnore] public string Label { get {return Labels[Array.IndexOf(Kinds,Kind)];} }
     [ScriptIgnore] public string Net { get {return Kind=="hy2"||Kind=="wg"?"UDP":"TCP";} }
     [ScriptIgnore] public string Owner="";
@@ -35,7 +35,7 @@ public partial class Machine {
         Owner=Id;
         foreach(var child in Extra){
             child.Name=Name;child.Host=Host;child.Ssh=Ssh;child.SshAuth=SshAuth;child.KeyFile=KeyFile;child.ParentKey=ProtectedKey;
-            child.Lightsail=Lightsail;child.Demo=Demo;child.Owner=Id;
+            child.Lightsail=Lightsail;child.Owner=Id;
         }
         return new[]{this}.Concat(Extra).ToList();
     }

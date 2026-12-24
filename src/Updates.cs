@@ -225,7 +225,7 @@ public partial class Shell {
         };
     }
     void AutoCheck(){
-        if(!IsLoaded||!prefs.AutoUpdate||updateClosed||busy||demoPage||pendingUpdate!=null||updateJob!=null
+        if(!IsLoaded||!prefs.AutoUpdate||updateClosed||busy||pendingUpdate!=null||updateJob!=null
             ||DateTime.UtcNow<nextUpdateCheck)return;
         nextUpdateCheck=DateTime.UtcNow.AddHours(24);
         CheckForUpdates(true);
