@@ -18,8 +18,8 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("3.1.0.0")]
-[assembly:AssemblyFileVersion("3.1.0.0")]
+[assembly:AssemblyVersion("3.2.0.0")]
+[assembly:AssemblyFileVersion("3.2.0.0")]
 namespace YunZhan {
 public partial class Machine {
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
@@ -126,6 +126,7 @@ public static partial class Engine {
     string previous=existing==null?null:existing.Id;
     if(existing!=null){
         Check(list.Any(x=>x.Id==previous)&&m.Id==previous,"原档案已变化，请重新打开。");
+        Check(existing.Host==m.Host||existing.Feed==null&&existing.NextFeed==null,"请先移除在线订阅。");
         Check(existing.Imports.Count==0&&existing.Bindings.Count==0||existing.Host==m.Host,"请先移除已导入的本地节点，再更换服务器地址。");
         Check(!existing.Instances(false).Any(x=>x.InUse)||(existing.Host==m.Host&&existing.Port==m.Port),"节点未确认移除，不能替换地址或端口。");
         if(existing.Host!=m.Host){
@@ -177,7 +178,8 @@ public static partial class Engine {
    return Script().Replace("__REQUEST_JSON__",Request(m,op));
  }
  static string Request(Machine m,string op){
-   Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats","inspect","import-node","supervise"}.Contains(op),"未知操作。");
+   Validate(m);Check(new[]{"check","install","repair","remove","start","stop","restart","upgrade","stats","inspect","import-node","supervise","feed"}.Contains(op),"未知操作。");
+   if(op=="feed")return m.FeedRequest();
    if(op=="supervise")return m.AdminRequest();
    if(op=="import-node"){
        Check(!String.IsNullOrEmpty(m.ImportSource)&&m.ImportAccount!=null&&m.ImportAccount.Length<=80,"请先选择配置来源。");
@@ -239,10 +241,10 @@ public static partial class Engine {
  static void Authorize(Machine m,string op){
     Validate(m);
     Check(m.External==null,"导入节点没有远端管理权限。");
-    Check(!m.MonitorMode||op=="stats"||op=="inspect"||op=="import-node"||op=="supervise","仅监控模式不允许管理服务。");
+    Check(!m.MonitorMode||op=="stats"||op=="inspect"||op=="import-node"||op=="supervise"||op=="feed","仅监控模式不允许管理服务。");
     Check(op!="upgrade"||m.Ready,"请先检查并启动节点。");
     Check(op!="install"||(m.Eligible&&!m.HasProfile&&!m.Pending),"请先检查服务器。");
-    Check(op=="check"||op=="install"||op=="stats"||op=="inspect"||op=="import-node"||op=="supervise"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
+    Check(op=="check"||op=="install"||op=="stats"||op=="inspect"||op=="import-node"||op=="supervise"||op=="feed"||(m.HasProfile&&!m.Legacy&&!m.Missing),"只能管理已核对身份的专属节点。");
  }
  internal static ProcessStartInfo Connection(Machine m,bool silent,int size,string channel,string sessionPath=null,bool cached=false){
     string ssh=Path.Combine(Environment.SystemDirectory,@"OpenSSH\ssh.exe");
@@ -328,7 +330,7 @@ public static partial class Engine {
     proc.WaitForExit();
  }
  static void Reply(Machine m,string op,Action<string> report,IEnumerable<string> lines,Func<int> status,Func<string,bool> confirmRecovery=null){
-    if(op=="import-node"||op=="supervise"){NodeReply(m,report,lines,status);return;}
+    if(op=="import-node"||op=="supervise"||op=="feed"){NodeReply(m,report,lines,status);return;}
     bool revised=false;string pub=null;string result=null,value=null,error=null,os=m.OS,capacity=m.Capacity;bool legacy=false;bool? access=null;
     foreach(var line in lines){
       if(!line.StartsWith("YZ1|")||line.Length>320)continue;

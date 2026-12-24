@@ -116,8 +116,8 @@ public static partial class Engine {
         return output.Append(PolicyGroup("海外",aliases,settings.SelectionMode)).Append(PolicyTail(settings.RouteMode,settings.RuleTemplate)).ToString();
     }
     const string Preferences="unified-delay: true\ntcp-concurrent: true\nprofile:\n  store-selected: true\n  store-fake-ip: true\n";
-    internal static void CheckRefresh(Machine m){
-        Check(!m.Instances(false).Any(n=>m.Included(n)&&(n.Pending||n.HasProfile&&!n.Ready))&&
+    internal static void CheckRefresh(Machine m,bool online=false){
+        Check(!m.Instances(false).Any(n=>(!online||n.Kind!="wg")&&m.Included(n)&&(n.Pending||n.HasProfile&&!n.Ready))&&
             !m.Bindings.Any(b=>m.Included(b.Node.AsClient(m))&&!b.Running),"部分节点已停止或状态不明，已暂停同步。请核对或取消勾选。");
     }
     internal static byte[] PreviousProfile(Machine m,string path){
@@ -166,6 +166,7 @@ public partial class Shell {
             Action<Machine> apply=c=>{root.RouteMode=c.RouteMode;root.SelectionMode=c.SelectionMode;root.RuleTemplate=c.RuleTemplate;
                 root.ExcludedClients=c.ExcludedClients;root.IncludeWireGuard=c.IncludeWireGuard;};
             apply(copy);try{Persist();}catch{apply(before);throw;}
+            QueueFeed(root);
             subtitle.Text="已保存此服务器的订阅选项。更新原文件默认保留原分流。";
         };
         var mobile=Btn("导出 FlClash 文件",()=>{

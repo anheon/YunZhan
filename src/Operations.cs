@@ -44,6 +44,8 @@ public partial class Shell {
             var used=new HashSet<int>(root.Instances().Where(x=>x.InUse).Select(x=>x.Port)){root.Ssh};
             Engine.Check(!chosen.Any(n=>root.Imports.Any(x=>x.Kind==n.Kind)),"已有该协议的导入节点，请先核对已有服务，避免重复部署。");
             foreach(var imported in root.Imports)used.Add(imported.Port);
+            if(root.Feed!=null)used.Add(root.Feed.Port);
+            if(root.NextFeed!=null)used.Add(root.NextFeed.Port);
             foreach(var b in root.Bindings)used.Add(b.Node.Port);
             var values=new Dictionary<Machine,int>();
             foreach(var n in chosen){
@@ -90,7 +92,7 @@ public partial class Shell {
             Add(Card(V(Heading("远端未发现服务","确认主机地址无误后，可以只重置这一个协议。"),
                 Pad(Lite("备份并重置",()=>{
                     if(!Ask("重置本地凭据","当前协议将生成新凭据，不会修改主机。请确认原服务确已移除。"))return;
-                    var updated=ResetProfile(root,n);
+                    var updated=ResetProfile(root,n);AutoProfile(updated);
                     Hub(updated);
                     history.Log(root.Id,n.Label+" 已重置本地档案");
                 }),0,14))),12);
@@ -100,7 +102,7 @@ public partial class Shell {
                 var endpoint=Field(n.Port.ToString(),5);
                 var rotate=Option("重置连接凭据，旧凭据失效",false);
                 Add(Card(V(Labeled("监听端口",endpoint),Pad(rotate,0,8),Pad(Lite("应用端口及凭据",()=>{
-                    int p;Engine.Check(int.TryParse(endpoint.Text,out p)&&p>=1024&&p<=65535&&p!=root.Ssh,"请核对端口。");
+                    int p;Engine.Check(int.TryParse(endpoint.Text,out p)&&p>=1024&&p<=65535&&p!=root.Ssh&&(root.Feed==null||p!=root.Feed.Port)&&(root.NextFeed==null||p!=root.NextFeed.Port),"请核对端口。");
                     Engine.Check(!root.Instances().Any(x=>x!=n&&x.InUse&&x.Port==p)&&!root.Bindings.Any(x=>x.Node.Port==p)&&!root.Imports.Any(x=>x.Port==p),"目标端口已有节点。");
                     Engine.Check(p!=n.Port||rotate.IsChecked==true,"没有需要保存的改动。");
                     RunGroup(root,new List<Machine>{n},"repair",n.DynamicIp,p,rotate.IsChecked==true);

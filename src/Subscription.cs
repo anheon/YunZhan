@@ -117,6 +117,7 @@ public static partial class Engine {
 }
 public partial class Shell {
     void AutoProfile(Machine m){
+        QueueFeed(m);
         if(!m.AutoSync)return;
         try{
             string profiles=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),

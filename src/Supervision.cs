@@ -150,7 +150,7 @@ public partial class Shell {
         var rotate=Option("生成新密码，原密码失效",false);
         var wide=Option("动态 IP · 放行任意 IPv4 来源",b.Dynamic);
         Add(Card(V(Labeled("监听端口",port),Pad(wide,0,8),Pad(rotate,0,8),Pad(Actions(Btn("应用并重启",()=>{
-            int p;Engine.Check(int.TryParse(port.Text,out p)&&p>=1024&&p<=65535&&p!=m.Ssh,"请核对端口。");
+            int p;Engine.Check(int.TryParse(port.Text,out p)&&p>=1024&&p<=65535&&p!=m.Ssh&&(m.Feed==null||p!=m.Feed.Port)&&(m.NextFeed==null||p!=m.NextFeed.Port),"请核对端口。");
             Standalone(m,source,"configure",p,wide.IsChecked==true,rotate.IsChecked==true);
         }),Lite("更新内核",()=>Standalone(m,source,"upgrade"))),0,12))),14);
         if(b.Backup!="")Add(Split(T("最近的服务器备份  "+b.Backup,13,Muted),Lite("恢复备份",()=>Standalone(m,source,"restore"))),10);
