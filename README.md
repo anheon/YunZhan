@@ -2,7 +2,7 @@
 
 **在一个 Windows 窗口里管理自己的 Debian VPS，比较从本机到节点的网络表现，并导出 Mihomo 配置。**
 
-v3.0.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
+v3.1.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
 
 ![云栈首页](docs/preview.png)
 
@@ -42,9 +42,11 @@ v3.0.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验�
 
 支持已知的独立 jp-hy2 和 jp-ss-download 模板，云栈已部署节点继续通过原档案维护。其他布局与系统 WireGuard 仅监控。需要手动添加连接时使用「高级设置 → 备用手动导入」。手动导入不授予管理权限。
 
+**手机与电脑共用节点。** 在「订阅管理」选择智能分流、全局代理或导入单出口模板规则，可设置故障转移和自动测速。用「导出 FlClash 文件」在手机上导入 YAML，客户端自行管理 VPN。WireGuard 默认独立。
+
 **一台服务器一份本地订阅。** 点击「更新整机订阅」可将同一档案的可用节点和已导入节点放到同一个选择组。首次将生成的 YAML 作为本地配置导入 Clash Verge Rev。以后在云栈确认更新，再在 Clash 重新载入原配置即可。普通导出仍可单独选择节点。
 
-在「导出配置」只勾选一个 HY2、AnyTLS 或 VLESS Reality 节点，选择「显示二维码」，用手机上的 FlClash 扫码。也可复制分享链接。二维码和链接都含凭据。不要上传截图。WireGuard 请使用 YAML 文件。
+在「导出配置」只勾选一个 HY2、AnyTLS 或 VLESS Reality 节点，选择「单节点二维码」，用手机上的 FlClash 扫码。也可复制分享链接。二维码和链接都含凭据。不要上传截图。WireGuard 请使用 YAML 文件。
 
 ## 软件更新
 

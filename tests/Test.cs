@@ -909,6 +909,30 @@ public class Test {
     var original=Engine.LocalProfile(m,null);
     Req(original.Contains("YZ-HY2")&&!original.Contains("YZ-AnyTLS"));
     var a=m.Instances().Single(n=>n.Kind=="anytls");a.State="已部署";a.Pin=new string('b',64);
+    var mobile=Engine.ClientProfile(Engine.SubscriptionNodes(m),m,true);
+    Req(!mobile.Contains("mixed-port")&&!mobile.Contains("tun:")&&mobile.Contains("github.com,海外")&&mobile.Contains("huggingface.co,海外"));
+    Req(Engine.ReadRules(mobile).Contains("GEOIP,CN,DIRECT,no-resolve"));
+    var policy=m.DeepCopy();
+    policy.SelectionMode=1;
+    Req(Engine.LocalProfile(policy,original).Contains("type: fallback"));
+    policy.RouteMode=1;
+    var global=Engine.ClientProfile(Engine.SubscriptionNodes(policy),policy,true);
+    Req(global.Contains("type: fallback")&&global.Contains("MATCH,海外")&&!global.Contains("GEOSITE,CN"));
+    policy.RouteMode=2;policy.SelectionMode=2;
+    policy.RuleTemplate=Engine.ReadRules("proxies:\n  - password: ignored\nrules:\n  - DOMAIN,example.org,出口\n  - MATCH,DIRECT");
+    var custom=Engine.ClientProfile(Engine.SubscriptionNodes(policy),policy,true);
+    Req(custom.Contains("type: url-test")&&custom.Contains("example.org,海外")&&!custom.Contains("ignored"));
+    MustFail(()=>Engine.ReadRules("rules:\n  - MATCH,one\n  - MATCH,two"));
+    MustFail(()=>Engine.ReadRules("rules:\n  - DOMAIN,x,one\n  - MATCH,two"));
+    MustFail(()=>Engine.ReadRules("rules:\n  - IP-CIDR,1.1.1.1/90,DIRECT\n  - MATCH,one"));
+    MustFail(()=>Engine.ReadRules("rules:\n  - RULE-SET,x,DIRECT\n  - MATCH,one"));
+    policy.ExcludedClients.Add(h.Id);
+    Req(Engine.SubscriptionNodes(policy).Count==1&&Engine.SubscriptionNodes(m).Count==2);
+    policy.Extra.Single(n=>n.Kind=="anytls").State="需检查";
+    MustFail(()=>Engine.CheckRefresh(policy));
+    File.WriteAllText(Path.Combine(root,"mobile.yaml"),mobile);
+    File.WriteAllText(Path.Combine(root,"fallback.yaml"),global);
+    File.WriteAllText(Path.Combine(root,"custom.yaml"),custom);
     var prior=original.Replace("sni: 'yunzhan.invalid'","sni: 'old.example'").Replace("rules:\n","rules:\n  - DOMAIN,test.example,DIRECT\n");
     var next=Engine.LocalProfile(m,prior);
     Req(next.Contains("proxies: [YZ-HY2, YZ-AnyTLS]")&&next.Contains("sni: 'old.example'")&&
@@ -929,6 +953,7 @@ public class Test {
         Req(Engine.LocalTarget(m,folder)==local);
         var before=File.ReadAllBytes(local);
         Engine.SaveLocal(local,before,next);
+        Req(Engine.PreviousProfile(m,local).SequenceEqual(before));
         Req(File.ReadAllText(local)==next&&File.ReadAllText(source)==prior);
         var backup=File.ReadAllBytes(Path.Combine(folder,"subscriptions","Lexample.yaml.previous.dpapi"));
         Req(System.Security.Cryptography.ProtectedData.Unprotect(backup,null,System.Security.Cryptography.DataProtectionScope.CurrentUser).SequenceEqual(before));

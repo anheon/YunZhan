@@ -41,7 +41,7 @@ public partial class Machine {
     }
     public Machine DeepCopy(){
         var m=Copy();
-        m.Imports=new List<ClientNode>(Imports);m.Bindings=new List<BindingRecord>(Bindings);
+        m.ExcludedClients=new List<string>(ExcludedClients);m.Imports=new List<ClientNode>(Imports);m.Bindings=new List<BindingRecord>(Bindings);
         m.Extra=Extra.Select(x=>x.Copy()).ToList();m.Instances(false);
         return m;
     }
@@ -58,7 +58,7 @@ public static partial class Engine {
         Validate(root);
         Check(root.Kind=="hy2"&&root.Extra!=null&&root.Extra.Count<=3,"服务器档案格式不正确。");
         foreach(var n in root.Extra)Check(n!=null&&n.Extra!=null&&n.Extra.Count==0&&String.IsNullOrEmpty(n.ProtectedKey)&&Machine.Kinds.Contains(n.Kind),"未知协议。");
-        root.ValidateImports();root.ValidateModes();
+        root.CheckPolicy();root.ValidateImports();root.ValidateModes();
         Check(root.Extra.All(x=>x.Imports!=null&&x.Imports.Count==0),"导入节点只能保存到服务器档案。");
         var list=root.Instances(false);
         Check(list.Where(n=>n.InUse&&n.Net=="TCP").All(n=>n.Port!=root.Ssh),"已有节点端口与 SSH 端口冲突。");
@@ -103,14 +103,15 @@ public static partial class Engine {
     public static string Bundle(IEnumerable<Machine> selected,bool test=false,int port=7890){
         var list=selected.ToList();
         Check(list.Count>0&&(!test||list.Count==1),"请选择节点。");
+        if(!test)return ClientProfile(list,new Machine(),false);
         var b=new StringBuilder(Header(port));
         var aliases=new List<string>();
         foreach(var n in list){
             string alias="YZ-"+(aliases.Count+1)+"-"+n.Label;
             aliases.Add(alias);b.Append(Entry(n,alias));
         }
-        if(test)return b.AppendLine("rules:\n  - MATCH,"+aliases[0]).ToString();
-        return b.Append(Routing(aliases)).ToString();
+        return b.AppendLine("rules:\n  - MATCH,"+aliases[0]).ToString();
+
     }
 }
 }

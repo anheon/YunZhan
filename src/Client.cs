@@ -18,13 +18,13 @@ public partial class Shell {
         var result=selection.Where(x=>x.Value.IsChecked==true).Select(x=>x.Key).ToList();
         Engine.Check(result.Count>0,"请先选择可用的节点。");return result;
     }
-    Dictionary<Machine,CheckBox> NodeList(Machine root,Machine only){
+    Dictionary<Machine,CheckBox> NodeList(Machine root,Machine only,bool subscription=false){
         var available=new Dictionary<Machine,CheckBox>();
         var group=root==null?nodes:new List<Machine>{root};
         foreach(var m in group){
             var choices=new WrapPanel();
             foreach(var n in m.Clients()){
-                var check=Option(n.Label+"   "+n.Net+" "+n.Port+(n.External==null?"":" · 导入"),only==null||n.Id==only.Id);
+                var check=Option(n.Label+"   "+n.Net+" "+n.Port+(n.External==null?"":" · 导入"),only==null?(!subscription||m.Included(n)):n.Id==only.Id);
                 choices.Children.Add(Pad(check,0,6,20,6));available.Add(n,check);
             }
             if(choices.Children.Count>0)Add(Card(V(T(m.Name,15,Ink,true),Pad(choices,0,7)),White,16),10);
@@ -70,12 +70,11 @@ public partial class Shell {
         }
     }
     public void Profiles(Machine root,Machine only=null){
-        Page("我的服务器","导出配置","Mihomo 本地订阅 · 国内直连，海外通过选择组切换");
-        if(root!=null&&root.Clients().Any()){
-            Add(Card(Split(Heading("整机订阅","合并本机全部可用节点，含已导入节点。下方勾选仅用于单独导出和分享。"),
-                Btn("更新整机订阅",()=>SyncServer(root)))),10);
-        }
-        var selected=NodeList(root,only);if(selected.Count==0)return;
+        Page("我的服务器",root==null?"组合导出":"订阅管理",root==null?"选择多个服务器的节点":root.Name+"   ·   选择要导出的节点，WireGuard 默认独立");
+        var selected=NodeList(root,only,true);if(selected.Count==0)return;
+        Func<Machine> draft=()=>root??new Machine();
+        if(root!=null&&only==null)draft=PolicyPanel(root,selected);
+        if(only!=null)Add(Lite("管理全部订阅节点",()=>Profiles(root)),10);
         var preview=T("",13,Muted);
         Action refresh=delegate{
             var lines=selected.Where(x=>x.Value.IsChecked==true).Select((x,i)=>
@@ -88,7 +87,8 @@ public partial class Shell {
         Add(Tip("导出文件包含明文凭据，请妥善保管。已导入的节点建议先验证连接。"),12);
         Action<bool> save=split=>{
             var list=Chosen(selected);
-            var payloads=split?list.Select(n=>Engine.Bundle(new[]{n})).ToArray():new[]{Engine.Bundle(list)};
+            var policy=draft();
+            var payloads=split?list.Select(n=>Engine.ClientProfile(new[]{n},policy,false)).ToArray():new[]{Engine.ClientProfile(list,policy,false)};
             string path=Filename("请选择新文件","YunZhan-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".yaml","Mihomo 配置|*.yaml");
             if(path==null)return;
             Engine.Check(Path.GetExtension(path).ToLowerInvariant()==".yaml","请使用 .yaml 扩展名。");
@@ -102,7 +102,7 @@ public partial class Shell {
             MessageBox.Show("已保存 "+payloads.Length+" 份配置至\n"+Path.GetDirectoryName(path),"云栈");
         };
         Add(Actions(Btn("导出所选配置",()=>save(false)),Lite("分别导出",()=>save(true)),Lite("如何导入",()=>OpenGuide("导出配置"),"guide")),14);
-        Add(Actions(Lite("显示二维码",()=>ShowCode(SingleClient(selected))),Lite("复制分享链接",()=>CopyLink(SingleClient(selected)))),8);
+        Add(Actions(Lite("单节点二维码",()=>ShowCode(SingleClient(selected))),Lite("复制分享链接",()=>CopyLink(SingleClient(selected)))),8);
         Add(T("分享时只勾选一个节点。二维码和链接都含凭据，请勿发给他人。WireGuard 和 Shadowsocks 请导出 YAML。",13,Muted),6);
         var versions=history.Recent<string>("version",root==null?null:root.Id,10);
         if(versions.Count>0)Add(Card(Heading("导出记录",String.Join("\n",versions))),12);
