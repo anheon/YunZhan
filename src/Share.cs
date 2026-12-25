@@ -7,9 +7,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Threading;
-using QRCoder;
 
 namespace YunZhan {
 public partial class Shell {
@@ -17,44 +14,6 @@ public partial class Shell {
         var list=Chosen(selection);
         Engine.Check(list.Count==1,"请只勾选一个需要分享的节点。");
         return list[0];
-    }
-    internal static BitmapSource CodeImage(string link){
-        var bytes=Encoding.UTF8.GetBytes(link);
-        try{
-            Engine.Check(bytes.Length<=1800,"分享内容过长，请改用 YAML 文件。");
-            using(var qr=QRCodeGenerator.GenerateQrCode(bytes,QRCodeGenerator.ECCLevel.M)){
-                int size=qr.ModuleMatrix.Count;
-                int scale=Math.Max(2,420/size),width=size*scale;
-                var pixels=new byte[width*width];
-                for(int y=0;y<width;y++)for(int x=0;x<width;x++)
-                    pixels[y*width+x]=qr.ModuleMatrix[y/scale][x/scale]?(byte)0:(byte)255;
-                var image=BitmapSource.Create(width,width,96,96,PixelFormats.Gray8,null,pixels,width);
-                image.Freeze();return image;
-            }
-        }finally{Array.Clear(bytes,0,bytes.Length);}
-    }
-    void ShowCode(Machine node){
-        CodeDialog(ClientNode.Link(node),node.Name+"   /   "+node.Label+"  "+node.Port);
-    }
-    void CodeDialog(string link,string caption){
-        var bitmap=CodeImage(link);
-        var image=new Image{Source=bitmap,Stretch=Stretch.Uniform,SnapsToDevicePixels=true};
-        RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.NearestNeighbor);
-        var w=new Window{Owner=this,Title="云栈 · 扫码导入",Background=B(White),FontFamily=FontFamily,
-            WindowStartupLocation=WindowStartupLocation.CenterOwner,Width=Math.Min(490,SystemParameters.WorkArea.Width-30),
-            Height=Math.Min(630,SystemParameters.WorkArea.Height-30),MinHeight=360,MinWidth=320,ShowInTaskbar=false};
-        var body=new DockPanel{Margin=M(23,18,23,18)};
-        var title=Pad(Heading(caption,"在 FlClash 添加配置时选择扫码。只在自己的设备上使用。"),0,0,0,12);
-        DockPanel.SetDock(title,Dock.Top);body.Children.Add(title);
-        var bottom=Pad(Split(T("含连接凭据。离开窗口或 60 秒后自动关闭。",13,Muted),Lite("关闭",()=>w.Close())),0,12);
-        DockPanel.SetDock(bottom,Dock.Bottom);body.Children.Add(bottom);
-        body.Children.Add(image);w.Content=body;
-        var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(60)};
-        timer.Tick+=delegate{timer.Stop();if(w.IsVisible)w.Close();};
-        w.Deactivated+=delegate{if(w.IsVisible)w.Dispatcher.BeginInvoke(new Action(()=>{if(w.IsVisible)w.Close();}));};
-        w.PreviewKeyDown+=delegate(object sender,System.Windows.Input.KeyEventArgs e){if(e.Key==System.Windows.Input.Key.Escape)w.Close();};
-        timer.Start();
-        try{w.ShowDialog();}finally{timer.Stop();image.Source=null;}
     }
     void CopyLink(Machine n){
         var uri=ClientNode.Link(n);
@@ -131,7 +90,7 @@ public partial class Shell {
         foreach(var item in m.Imports){
             var client=item.AsClient(m);
             Add(Card(Split(Heading(client.Label+"   /   "+client.Port,"仅用于连接 · 不管理远端服务"),
-                Actions(Lite("导出",()=>Profiles(m,client)),Lite("扫码",()=>ShowCode(client)),Lite("移除",()=>{
+                Actions(Lite("导出",()=>Profiles(m,client)),Lite("移除",()=>{
                     if(!Ask("移除导入记录","仅移除本地 "+client.Label+" "+client.Port+"，远端服务和已有备份不受影响。"))return;
                     var old=m.Imports;m.Imports=old.Where(x=>x!=item).ToList();
                     try{Persist();}catch{m.Imports=old;throw;}AutoProfile(m);ImportPage(m);

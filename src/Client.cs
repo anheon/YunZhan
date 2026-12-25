@@ -71,8 +71,11 @@ public partial class Shell {
     }
     public void Profiles(Machine root,Machine only=null){
         Page("我的服务器",root==null?"组合导出":"订阅管理",root==null?"选择多个服务器的节点":root.Name+"   ·   选择要导出的节点，WireGuard 默认独立");
-        if(root!=null&&only==null)Add(Split(Heading("手机扫码订阅",root.Feed==null?"可选 · 需要域名和有效证书":"设备二维码与链接 · 使用已保存的选项"),Btn(root.Feed==null?"在线订阅":"设备管理",()=>Online(root))),10);
-        var selected=NodeList(root,only,true);if(selected.Count==0)return;
+        var selected=NodeList(root,only,true);
+        if(selected.Count==0){
+            if(root!=null&&root.Feed!=null)Add(Lite("管理在线订阅",()=>Online(root)),10);
+            return;
+        }
         Func<Machine> draft=()=>root??new Machine();
         if(root!=null&&only==null)draft=PolicyPanel(root,selected);
         if(only!=null)Add(Lite("管理全部订阅节点",()=>Profiles(root)),10);
@@ -84,8 +87,6 @@ public partial class Shell {
         };
         foreach(var c in selected.Values){c.Checked+=delegate{refresh();};c.Unchecked+=delegate{refresh();};}
         refresh();
-        Add(Card(V(T("脱敏预览",16,Ink,true),Pad(preview,0,9))),14);
-        Add(Tip("导出文件包含明文凭据，请妥善保管。已导入的节点建议先验证连接。"),12);
         Action<bool> save=split=>{
             var list=Chosen(selected);
             var policy=draft();
@@ -102,9 +103,20 @@ public partial class Shell {
             }
             MessageBox.Show("已保存 "+payloads.Length+" 份配置至\n"+Path.GetDirectoryName(path),"云栈");
         };
-        Add(Actions(Btn("导出所选配置",()=>save(false)),Lite("分别导出",()=>save(true)),Lite("如何导入",()=>OpenGuide("导出配置"),"guide")),14);
-        Add(Actions(Lite("单节点二维码",()=>ShowCode(SingleClient(selected))),Lite("复制分享链接",()=>CopyLink(SingleClient(selected)))),8);
-        Add(T("分享时只勾选一个节点。二维码和链接都含凭据，请勿发给他人。WireGuard 和 Shadowsocks 请导出 YAML。",13,Muted),6);
+        var mobile=Btn("导出手机配置",()=>{
+            string data=Engine.ClientProfile(Chosen(selected),draft(),true);
+            string path=Filename("传到手机后，在 FlClash 添加本地文件","FlClash-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".yaml","Mihomo 配置|*.yaml");
+            if(path==null)return;
+            Engine.Check(Path.GetExtension(path).ToLowerInvariant()==".yaml","请使用 .yaml 扩展名。");
+            WriteProfiles(new[]{path},new[]{data});
+            MessageBox.Show("请安全传到手机，在 FlClash 添加本地文件并选择规则模式。含明文凭据，请勿分享。","云栈");
+        });
+        Add(Actions(Btn("导出电脑配置",()=>save(false)),mobile,Lite("分别导出",()=>save(true)),Lite("如何导入",()=>OpenGuide("导出配置"),"guide")),14);
+        Add(Card(V(T("脱敏预览",16,Ink,true),Pad(preview,0,9))),14);
+        Add(Tip("导出文件包含明文凭据，请妥善保管。已导入的节点建议先验证连接。"),12);
+        if(root!=null&&only==null)Add(Split(Heading("HTTPS 在线订阅",root.Feed==null?"可选 · 需要域名和有效证书":"每台设备独立链接 · 使用已保存的选项"),Btn(root.Feed==null?"在线订阅":"设备管理",()=>Online(root))),10);
+        Add(Actions(Lite("复制分享链接",()=>CopyLink(SingleClient(selected)))),8);
+        Add(T("分享时只勾选一个节点。链接含凭据，不包含分流规则，请勿发给他人。WireGuard 和 Shadowsocks 请导出 YAML。",13,Muted),6);
         var versions=history.Recent<string>("version",root==null?null:root.Id,10);
         if(versions.Count>0)Add(Card(Heading("导出记录",String.Join("\n",versions))),12);
         Add(Lite("返回",()=>{if(root==null)Home();else Hub(root);}),12);

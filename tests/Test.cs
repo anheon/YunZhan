@@ -900,6 +900,55 @@ public class Test {
     a.NextPort=9999;a.NextPassword=new string('c',64);a.FinishRevision(true);Req(a.Port==9999&&a.Password==new string('c',64)&&a.NextPort==0);
     Console.WriteLine("Service discovery, monitor-only authorization, adoption and release OK");
  }
+ static void TestDirectFirst(Machine m,string mobile,string original){
+    var cl=new JavaScriptSerializer().Deserialize<Machine>("{\"RouteMode\":0,\"SelectionMode\":1}");
+    Req(!cl.DisableDns&&!cl.DisableHf&&cl.DirectSites==""&&cl.ProxySites=="");
+    Req(mobile.Contains("proxies: [DIRECT, 海外]")&&mobile.Contains("hf-mirror.com,DIRECT")&&
+        mobile.Contains("hf.co,HF模型下载")&&mobile.EndsWith("MATCH,DIRECT\n")&&mobile.Contains("GEOSITE,gfw,海外"));
+    Req(mobile.IndexOf("pypi.org,DIRECT")<mobile.IndexOf("GEOSITE,gfw,海外")&&mobile.Contains("steamcontent.com,DIRECT")&&
+        mobile.Contains("store.steampowered.com,海外")&&mobile.Contains("copilot.microsoft.com,海外")&&
+        mobile.IndexOf("copilot.microsoft.com,海外")<mobile.IndexOf("SUFFIX,microsoft.com,DIRECT"));
+    var desktop=Engine.ClientProfile(Engine.SubscriptionNodes(m),m,false);
+    Req(desktop.Substring(desktop.IndexOf("proxy-groups:"))==mobile.Substring(mobile.IndexOf("proxy-groups:")));
+    var edit=m.DeepCopy();
+    edit.ProxySites="example.org\nEXAMPLE.ORG";edit.DirectSites="cdn.example.org";
+    var profile=Engine.ClientProfile(Engine.SubscriptionNodes(edit),edit,true);
+    Req(profile.IndexOf("SUFFIX,cdn.example.org,DIRECT")<profile.IndexOf("SUFFIX,example.org,海外")&&
+        profile.IndexOf("SUFFIX,example.org,海外")==profile.LastIndexOf("SUFFIX,example.org,海外"));
+    File.WriteAllText(Path.Combine(root,"exceptions.yaml"),profile);
+    foreach(string invalid in new[]{"example.org","hf.co","sub.hf-mirror.com","https://example.org","a.org,REJECT","1.2.3.4","-.example.org","test-.org","x.org\nrules:"}){
+        edit.DirectSites=invalid;MustFail(()=>edit.CheckPolicy());
+    }
+    edit.DirectSites="cdn.example.org";edit.DisableDns=edit.DisableHf=true;
+    var path=Path.Combine(root,"policy.db");
+    Engine.Save(path,new List<Machine>{edit});edit=Engine.Read(path).Single();
+    Req(edit.DirectSites=="cdn.example.org"&&edit.DisableDns&&edit.DisableHf);
+    var stripped=Engine.ClientProfile(Engine.SubscriptionNodes(edit),edit,true);
+    Req(!stripped.Contains("dns:")&&!stripped.Contains("HF模型下载")&&stripped.Contains("hf.co,DIRECT"));
+    File.WriteAllText(Path.Combine(root,"nofeatures.yaml"),stripped);
+    var legacy=Engine.LocalProfile(edit,null).Replace("MATCH,DIRECT","MATCH,海外").Replace("海外","示例出口");
+    var preserved=Engine.LocalProfile(m,legacy);
+    Req(preserved==legacy&&!preserved.Contains("HF模型下载"));
+    var full=Engine.LocalProfile(m,legacy,true);
+    Req(full.Contains("proxies: [DIRECT, 示例出口]")&&full.Contains("dns-query#示例出口")&&full.EndsWith("MATCH,DIRECT\n")&&
+        Engine.LocalProfile(m,full)==full&&Engine.LocalProfile(m,full,true)==full);
+    File.WriteAllText(Path.Combine(root,"local.yaml"),full);
+    MustFail(()=>Engine.LocalProfile(m,original.Replace("    proxies: [DIRECT, 海外]","    proxies: [DIRECT, 海外]\n  - name: HF模型下载")));
+    MustFail(()=>Engine.LocalProfile(m,original.Replace("MATCH,DIRECT","bad")));
+    var folder=Path.Combine(root,"verge-"+Guid.NewGuid().ToString("N"));
+    var file=Path.Combine(folder,"profiles","Ldemo.yaml");
+    Directory.CreateDirectory(Path.GetDirectoryName(file));
+    File.WriteAllText(Path.Combine(folder,"profiles.yaml"),"items:\n- uid: Ldemo\n  option:\n    rules: Rtest\n    groups: Gtest\n- uid: Lother\n");
+    File.WriteAllText(Path.Combine(folder,"profiles","Gtest.yaml"),"append:\n- name: HF模型下载\n  type: select\n  proxies:\n  - DIRECT\n  - 示例出口\n");
+    MustFail(()=>Engine.LocalProfile(m,legacy,true,file));
+    File.WriteAllText(Path.Combine(folder,"profiles","Rtest.yaml"),"prepend:\n- DOMAIN-SUFFIX,hf-mirror.com,DIRECT\n- DOMAIN-SUFFIX,hf.co,HF模型下载\n");
+    var external=Engine.LocalProfile(m,legacy,true,file);
+    Req(!external.Contains("HF模型下载")&&external.Contains("hf.co,DIRECT")&&external.Contains("name: 示例出口"));
+    Req(Engine.LocalProfile(m,external,false,file)==external);
+    MustFail(()=>Engine.LocalProfile(edit,legacy,true,file));
+    File.WriteAllText(Path.Combine(root,"external.yaml"),external);
+    Console.WriteLine("Direct-first, exception ordering, migration, DNS, HF switch and Verge extensions OK");
+ }
  static void TestSubscription(){
     TestModes();
     var m=Machine.New();m.Name="Test";m.Host="1.1.1.1";
@@ -911,10 +960,11 @@ public class Test {
     var a=m.Instances().Single(n=>n.Kind=="anytls");a.State="已部署";a.Pin=new string('b',64);
     var mobile=Engine.ClientProfile(Engine.SubscriptionNodes(m),m,true);
     Req(!mobile.Contains("mixed-port")&&!mobile.Contains("tun:")&&mobile.Contains("github.com,海外")&&mobile.Contains("huggingface.co,海外"));
+    TestDirectFirst(m,mobile,original);
     Req(Engine.ReadRules(mobile).Contains("GEOIP,CN,DIRECT,no-resolve"));
     var policy=m.DeepCopy();
     policy.SelectionMode=1;
-    Req(Engine.LocalProfile(policy,original).Contains("type: fallback"));
+    Req(Engine.LocalProfile(policy,original).Contains("type: select"));
     policy.RouteMode=1;
     var global=Engine.ClientProfile(Engine.SubscriptionNodes(policy),policy,true);
     Req(global.Contains("type: fallback")&&global.Contains("MATCH,海外")&&!global.Contains("GEOSITE,CN"));
@@ -986,9 +1036,6 @@ public class Test {
         MustFail(()=>ClientNode.ParseLink(uri.Replace("?sni","?insecure=1&sni"),host.Host));
         MustFail(()=>ClientNode.ParseLink(uri.Replace("?sni","?sni=wrong&sni"),host.Host));
         MustFail(()=>ClientNode.ParseLink(uri.Replace("?sni","?unsupported=1&sni"),host.Host));
-        var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(Shell.CodeImage(uri)));
-        using(var f=File.Create(Path.Combine(root,"qr-"+kind+".png")))png.Save(f);
-        File.WriteAllText(Path.Combine(root,"qr-"+kind+".txt"),uri,new UTF8Encoding(false));
         host.Imports.Add(parsed);
     }
     var rows=new List<Machine>{host};
@@ -1015,13 +1062,14 @@ public class Test {
     try{
         Engine.Home=Path.Combine(root,"import-ui");
         var clean=Machine.New();clean.Name="测试服务器";clean.Host=host.Host;
-        window.ImportFlowTest(clean,File.ReadAllText(Path.Combine(root,"qr-hy2.txt")),name=>Snap(name));
+        window.ImportFlowTest(clean,ClientNode.Link(host.Imports.First().AsClient(host)),name=>Snap(name));
         Req(Engine.Read(Engine.StorePath).Single().Imports.Single().Kind=="hy2");
     }finally{Engine.Home=oldHome;}
     TestOnline(copy.DeepCopy());
     window.ImportPage(copy);Snap("imports");Snap("imports-small",925,610);
     window.Profiles(copy);Snap("share");Snap("share-small",925,610);
-    Console.WriteLine("Import SSH frames, DPAPI persistence, export, URI round trips, QR and isolation OK");
+    window.PolicyFlowTest(name=>Snap(name));
+    Console.WriteLine("Import SSH frames, DPAPI persistence, export, URI round trips and isolation OK");
  }
  static void TestOnline(Machine m){
     window.Online(m);Snap("online-setup",925,650);
@@ -1030,11 +1078,6 @@ public class Test {
     feed.Devices.Add(phone);
     var url=feed.Link(phone);
     Req(url.StartsWith("https://feed.example.org:10443/s/")&&url.EndsWith(".yaml"));
-    var bitmap=Shell.CodeImage(url);
-    Req(bitmap.PixelWidth>0);
-    var qr=new PngBitmapEncoder();qr.Frames.Add(BitmapFrame.Create(bitmap));
-    using(var file=File.Create(Path.Combine(root,"qr-feed.png")))qr.Save(file);
-    File.WriteAllText(Path.Combine(root,"qr-feed.txt"),url,new UTF8Encoding(false));
     var other=feed.Copy();other.Devices.Add(phone);MustFail(()=>other.Validate());
     other=feed.Copy();other.Domain="localhost/evil";MustFail(()=>other.Validate());
     m.NextFeed=feed;m.FeedOperation="publish";
@@ -1043,6 +1086,8 @@ public class Test {
     var data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(body);
     var yaml=Encoding.UTF8.GetString(Convert.FromBase64String((string)data["profile"]));
     Req(yaml.Contains("type: anytls")&&yaml.Contains("type: hysteria2")&&!yaml.Contains("type: wireguard")&&!yaml.Contains("mixed-port:"));
+    Req(yaml==Engine.ClientProfile(Engine.SubscriptionNodes(m),m,true));
+    File.WriteAllText(Path.Combine(root,"online.yaml"),yaml);
     var path=Path.Combine(root,"feed.db");
     Engine.Save(path,new List<Machine>{m});
     Req(!Encoding.UTF8.GetString(File.ReadAllBytes(path)).Contains(phone.Secret));
@@ -1180,7 +1225,7 @@ public class Test {
    Engine.Save(home,l);Req(Engine.Read(home).Count==1);
    File.WriteAllText(Path.Combine(root,"dummy.yaml"),Engine.Profile(m,false,7890));
    var full=Engine.Profile(m,false,7890);
-   Req(full.Contains("https://223.5.5.5/dns-query#DIRECT")&&full.Contains("'system'")&&full.Contains("GEOSITE,CN,DIRECT")&&full.Contains("MATCH,海外"));
+   Req(full.Contains("https://223.5.5.5/dns-query#DIRECT")&&full.Contains("'system'")&&full.Contains("GEOSITE,CN,DIRECT")&&full.Contains("MATCH,DIRECT"));
    File.WriteAllText(Path.Combine(root,"dummy-run.py"),Engine.Payload(m,"check"));
    File.WriteAllText(Path.Combine(root,"dummy-test.yaml"),Engine.Profile(m,true,42989));
    TestData(m);
@@ -1230,6 +1275,18 @@ public partial class Shell {
         if(child is T)yield return (T)child;
         foreach(var item in Descendants<T>(child))yield return item;
     }
+ }
+ internal void PolicyFlowTest(Action<string> snap){
+    var mode=Descendants<ComboBox>(panel).First();
+    Engine.Check((string)mode.SelectedItem=="智能省流","默认模式错误");
+    var hf=Descendants<CheckBox>(panel).Single(c=>Equals(c.Content,"HF 模型下载组"));
+    mode.SelectedIndex=1;Engine.Check(hf.Visibility==Visibility.Collapsed,"全局模式不应显示下载组选项");
+    mode.SelectedIndex=2;snap("profile-custom");
+    mode.SelectedIndex=0;
+    Descendants<Expander>(panel).Single().IsExpanded=true;snap("profile-sites");
+    var fields=Descendants<TextBox>(panel).Where(v=>v.AcceptsReturn).ToList();
+    Engine.Check(fields.Count==2&&hf.Visibility==Visibility.Visible,"网站例外编辑器显示错误");
+    fields[0].Text="cdn.example.org";fields[1].Text="example.org";snap("profile-sites");
  }
  internal void ImportFlowTest(Machine m,string link,Action<string> snap){
     var previous=nodes;nodes=new List<Machine>{m};
