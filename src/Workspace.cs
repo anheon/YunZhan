@@ -167,10 +167,12 @@ public partial class Shell {
         paint();
         if(any)Add(Card(Split(Heading("整机订阅","可用节点 "+m.Clients().Count()+" 个   ·   "+(m.AutoSync?"自动同步已开启":"手动同步")),
             Actions(Lite("测速",()=>Bench(m)),Lite("更新整机订阅",()=>SyncServer(m)),Btn("订阅管理",()=>Profiles(m)))),White,14),14);
-        if(managed.Count==0&&m.Bindings.Count==0)Add(Lite("移除档案",()=>Forget(m)),14);
+        if(m.Feed!=null||m.NextFeed!=null)Add(Lite("管理在线订阅",()=>Online(m)),10);
+        else if(managed.Count==0&&m.Bindings.Count==0)Add(Lite("移除档案",()=>Forget(m)),14);
         Add(T("节点状态为上次核对结果。网络切换或恢复备份后，请重新检查。",12,Muted),10);
     }
     void Forget(Machine m){
+        Engine.Check(m.Feed==null&&m.NextFeed==null,"请先移除在线订阅。");
         if(!Ask("移除档案","仅删除本机记录，保留历史与备份。"))return;
         Engine.Snapshot(nodes);
         var next=nodes.Where(x=>x!=m).ToList();Engine.Save(Engine.StorePath,next);LoginMemory.Forget(m);listings.Remove(m.Id);nodes=next;Home();

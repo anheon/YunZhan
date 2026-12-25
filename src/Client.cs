@@ -71,6 +71,7 @@ public partial class Shell {
     }
     public void Profiles(Machine root,Machine only=null){
         Page("我的服务器",root==null?"组合导出":"订阅管理",root==null?"选择多个服务器的节点":root.Name+"   ·   选择要导出的节点，WireGuard 默认独立");
+        if(root!=null&&only==null)Add(Split(Heading("手机扫码订阅",root.Feed==null?"可选 · 需要域名和有效证书":"设备二维码与链接 · 使用已保存的选项"),Btn(root.Feed==null?"在线订阅":"设备管理",()=>Online(root))),10);
         var selected=NodeList(root,only,true);if(selected.Count==0)return;
         Func<Machine> draft=()=>root??new Machine();
         if(root!=null&&only==null)draft=PolicyPanel(root,selected);

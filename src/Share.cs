@@ -34,14 +34,17 @@ public partial class Shell {
         }finally{Array.Clear(bytes,0,bytes.Length);}
     }
     void ShowCode(Machine node){
-        var bitmap=CodeImage(ClientNode.Link(node));
+        CodeDialog(ClientNode.Link(node),node.Name+"   /   "+node.Label+"  "+node.Port);
+    }
+    void CodeDialog(string link,string caption){
+        var bitmap=CodeImage(link);
         var image=new Image{Source=bitmap,Stretch=Stretch.Uniform,SnapsToDevicePixels=true};
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.NearestNeighbor);
         var w=new Window{Owner=this,Title="云栈 · 扫码导入",Background=B(White),FontFamily=FontFamily,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,Width=Math.Min(490,SystemParameters.WorkArea.Width-30),
             Height=Math.Min(630,SystemParameters.WorkArea.Height-30),MinHeight=360,MinWidth=320,ShowInTaskbar=false};
         var body=new DockPanel{Margin=M(23,18,23,18)};
-        var title=Pad(Heading(node.Name+"   /   "+node.Label+"  "+node.Port,"在 FlClash 添加配置时选择扫码。只在自己的设备上使用。"),0,0,0,12);
+        var title=Pad(Heading(caption,"在 FlClash 添加配置时选择扫码。只在自己的设备上使用。"),0,0,0,12);
         DockPanel.SetDock(title,Dock.Top);body.Children.Add(title);
         var bottom=Pad(Split(T("含连接凭据。离开窗口或 60 秒后自动关闭。",13,Muted),Lite("关闭",()=>w.Close())),0,12);
         DockPanel.SetDock(bottom,Dock.Bottom);body.Children.Add(bottom);

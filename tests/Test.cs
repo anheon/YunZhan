@@ -1018,9 +1018,49 @@ public class Test {
         window.ImportFlowTest(clean,File.ReadAllText(Path.Combine(root,"qr-hy2.txt")),name=>Snap(name));
         Req(Engine.Read(Engine.StorePath).Single().Imports.Single().Kind=="hy2");
     }finally{Engine.Home=oldHome;}
+    TestOnline(copy.DeepCopy());
     window.ImportPage(copy);Snap("imports");Snap("imports-small",925,610);
     window.Profiles(copy);Snap("share");Snap("share-small",925,610);
     Console.WriteLine("Import SSH frames, DPAPI persistence, export, URI round trips, QR and isolation OK");
+ }
+ static void TestOnline(Machine m){
+    window.Online(m);Snap("online-setup",925,650);
+    var phone=new FeedDevice{Name="我的手机",Secret=Engine.RandomHex()};
+    var feed=new FeedConfig{Domain="feed.example.org",Revision=Guid.NewGuid().ToString("N")};
+    feed.Devices.Add(phone);
+    var url=feed.Link(phone);
+    Req(url.StartsWith("https://feed.example.org:10443/s/")&&url.EndsWith(".yaml"));
+    var bitmap=Shell.CodeImage(url);
+    Req(bitmap.PixelWidth>0);
+    var qr=new PngBitmapEncoder();qr.Frames.Add(BitmapFrame.Create(bitmap));
+    using(var file=File.Create(Path.Combine(root,"qr-feed.png")))qr.Save(file);
+    File.WriteAllText(Path.Combine(root,"qr-feed.txt"),url,new UTF8Encoding(false));
+    var other=feed.Copy();other.Devices.Add(phone);MustFail(()=>other.Validate());
+    other=feed.Copy();other.Domain="localhost/evil";MustFail(()=>other.Validate());
+    m.NextFeed=feed;m.FeedOperation="publish";
+    string body=m.FeedRequest();
+    Req(body.StartsWith("{\"act\":\"feed\",")&&!body.Contains(phone.Secret)&&body.Contains(phone.Digest)&&!body.Contains(m.Password));
+    var data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(body);
+    var yaml=Encoding.UTF8.GetString(Convert.FromBase64String((string)data["profile"]));
+    Req(yaml.Contains("type: anytls")&&yaml.Contains("type: hysteria2")&&!yaml.Contains("type: wireguard")&&!yaml.Contains("mixed-port:"));
+    var path=Path.Combine(root,"feed.db");
+    Engine.Save(path,new List<Machine>{m});
+    Req(!Encoding.UTF8.GetString(File.ReadAllBytes(path)).Contains(phone.Secret));
+    m=Engine.Read(path).Single();
+    Req(m.FeedPending&&m.NextFeed.Devices[0].Secret==phone.Secret);
+    var response=new FeedReceipt{Revision=feed.Revision,Active=true,Times=new Dictionary<string,long>()};
+    m.ResolveFeed(response);Req(m.Feed!=null&&!m.FeedPending);
+    m.NextFeed=m.Feed.Copy();m.NextFeed.Devices.Clear();m.NextFeed.Revision=Guid.NewGuid().ToString("N");
+    m.FeedOperation="devices";
+    Req(!m.FeedRequest().Contains(phone.Digest)&&m.FeedRequest().Contains("\"profile\":\"\""));
+    MustFail(()=>m.ResolveFeed(new FeedReceipt{Revision="foreign",Times=response.Times}));
+    Req(m.FeedPending);m.ResolveFeed(response);
+    Req(!m.FeedPending&&m.Feed.Devices.Count==1);
+    window.Online(m,response);Snap("online-devices");Snap("online-small",925,610);
+    m.RemovingFeed=true;m.FeedOperation="remove";Req(!m.FeedRequest().Contains(phone.Digest));
+    m.ResolveFeed(new FeedReceipt{Revision="",Times=response.Times});
+    Req(m.Feed==null&&!m.FeedPending);
+    Console.WriteLine("HTTPS profile, device links, lost replies, encrypted state and revoke OK");
  }
  static void TestGuide(){
     var original=ui;

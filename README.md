@@ -2,7 +2,7 @@
 
 **在一个 Windows 窗口里管理自己的 Debian VPS，比较从本机到节点的网络表现，并导出 Mihomo 配置。**
 
-v3.1.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
+v3.2.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
 
 ![云栈首页](docs/preview.png)
 
@@ -41,6 +41,8 @@ v3.1.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验�
 添加服务器后自动扫描，或点击「重新扫描」。在管理页找到目标服务，选择「完全监管」，核对主机和服务后确认。首次监管会先校验布局并在服务器备份，再把连接参数加密存入本机档案。「解除监管」保留服务。「卸载服务」会停止并移除服务。
 
 支持已知的独立 jp-hy2 和 jp-ss-download 模板，云栈已部署节点继续通过原档案维护。其他布局与系统 WireGuard 仅监控。需要手动添加连接时使用「高级设置 → 备用手动导入」。手动导入不授予管理权限。
+
+**在线订阅（可选）。** 在「订阅管理」先保存节点和分流选项，再点「在线订阅」。需要 Debian 12 / 13、直指本机的域名、已签发的标准 Let’s Encrypt 证书和独立的 TCP 端口。启用后可按设备扫码或复制 HTTPS 链接，WireGuard 不参与。详见[使用说明](docs/guide.md)和[安全说明](SECURITY.md)。
 
 **手机与电脑共用节点。** 在「订阅管理」选择智能分流、全局代理或导入单出口模板规则，可设置故障转移和自动测速。用「导出 FlClash 文件」在手机上导入 YAML，客户端自行管理 VPN。WireGuard 默认独立。
 

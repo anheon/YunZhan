@@ -43,8 +43,8 @@ def out(*args):
     return call(*args).stdout.decode('utf-8','replace').strip()
 def valid(data):
     need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
-    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node','supervise'],'未知操作')
-    if data['act'] in ('inspect','stats','import-node','supervise'):return
+    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node','supervise','feed'],'未知操作')
+    if data['act'] in ('inspect','stats','import-node','supervise','feed'):return
     need(type(data['port']) is int and 1024<=data['port']<=65535,'服务端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
     if data['act']=='install':
@@ -1202,6 +1202,225 @@ def standalone(data,peer,arch):
         result(True,str(saved))
 
 
+# The HTTPS reader has no SSH capability, mutation endpoint or request log.
+# systemd passes read-only credentials to an isolated dynamic user.
+FEED_DIR=Path('/opt/yunzhan-feed')
+FEED_UNIT=Path('/etc/systemd/system/yunzhan-feed.service')
+FEED_APP=r'''
+import asyncio, base64, hashlib, json, os, re, ssl
+from pathlib import Path
+
+async def serve(reader, writer):
+    try:
+        headers=await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'),5)
+        method=re.fullmatch(rb'(GET|HEAD) /s/([a-f0-9]{64})\.yaml HTTP/1\.[01]',headers.split(b'\r\n',1)[0])
+        stamp=hashlib.sha256(method[2]).hexdigest() if method else ''
+        allowed=bool(profile) and stamp in config['devices']
+        body=profile if allowed else b''
+        status=b'200 OK' if allowed else b'404 Not Found'
+        writer.write(b'HTTP/1.1 '+status+b'\r\nContent-Type: application/yaml; charset=utf-8\r\n'
+            b'Cache-Control: private, no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n'
+            b'Connection: close\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n')
+        if allowed and method[1]==b'GET':
+            writer.write(body)
+            await asyncio.wait_for(writer.drain(),5)
+            try:(Path(os.environ['RUNTIME_DIRECTORY'])/stamp).touch()
+            except OSError:pass
+        else:await asyncio.wait_for(writer.drain(),5)
+    except (ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, TimeoutError, OSError):
+        pass
+    finally:
+        writer.close()
+
+async def run():
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version=ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(root/'chain',root/'key')
+    server=await asyncio.start_server(serve,'0.0.0.0',config['port'],limit=8192,
+        ssl=context,ssl_handshake_timeout=5,ssl_shutdown_timeout=3,backlog=64)
+    async with server:await server.serve_forever()
+
+root=Path(os.environ['CREDENTIALS_DIRECTORY'])
+config=json.loads((root/'data').read_bytes())
+profile=base64.b64decode(config['profile'],validate=True)
+asyncio.run(run())
+'''
+def feed_unit(meta):
+    domain=meta['domain']
+    need(re.fullmatch(r'(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}',domain) and len(domain)<254,'订阅域名无效')
+    serial=meta['serial']
+    need(re.fullmatch(r'[1-9][0-9]{0,8}',serial),'证书版本无效')
+    archive='/etc/letsencrypt/archive/'+domain+'/'
+    return f"""[Unit]
+Description=YunZhan subscription reader
+After=network.target
+
+[Service]
+DynamicUser=yes
+RuntimeDirectory=yunzhan-feed
+RuntimeDirectoryMode=0700
+UMask=0077
+LoadCredential=app.py:/opt/yunzhan-feed/app.py
+LoadCredential=data:/opt/yunzhan-feed/data
+LoadCredential=chain:{archive}fullchain{serial}.pem
+LoadCredential=key:{archive}privkey{serial}.pem
+ExecStart=/usr/bin/python3 -I -B %d/app.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=96M
+TasksMax=8
+LimitNOFILE=256
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+""".encode()
+
+def feed_credentials(domain,host):
+    import ssl
+    need({i[4][0] for i in socket.getaddrinfo(domain,None,socket.AF_INET)}=={host},'域名 A 记录需直指此 VPS')
+    live=Path('/etc/letsencrypt/live')/domain
+    cert=(live/'fullchain.pem').resolve(strict=True)
+    key=(live/'privkey.pem').resolve(strict=True)
+    folder=Path('/etc/letsencrypt/archive')/domain
+    match=re.fullmatch(r'fullchain([1-9]\d{0,8})\.pem',cert.name)
+    need(match and cert.parent==folder and key==folder/('privkey'+match[1]+'.pem'),'需要此域名对应的标准 Let’s Encrypt 证书')
+    for p in (cert,key):
+        need(p.is_file() and protected_core(p.stat()) and all(protected_core(a.stat()) for a in p.parents),'证书路径或权限不安全')
+    need(not key.stat().st_mode&0o007,'私钥不能允许其他用户读取')
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert,key)
+    call('openssl','verify','-purpose','sslserver','-verify_hostname',domain,'-untrusted',cert,cert)
+    return match[1]
+
+def feed_write(path,content):
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as tmp:
+        target=Path(tmp.name)
+        try:
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+    try:os.replace(target,path)
+    finally:target.unlink(missing_ok=True)
+
+def feed_safe(path,folder=False):
+    st=path.lstat()
+    return protected_core(st) and (stat.S_ISDIR(st.st_mode) if folder else stat.S_ISREG(st.st_mode) and st.st_nlink==1)
+
+def feed_current(owner):
+    if not os.path.lexists(FEED_DIR) and not os.path.lexists(FEED_UNIT):
+        state=out('systemctl','show','--property=LoadState','--value',FEED_UNIT.name)
+        need(state=='not-found','系统中已有同名服务')
+        return None
+    need(feed_safe(FEED_DIR,True) and not FEED_DIR.stat().st_mode&0o077 and feed_safe(FEED_UNIT),'订阅文件权限异常')
+    need({p.name for p in FEED_DIR.iterdir()}=={'app.py','data'} and all(feed_safe(p) for p in FEED_DIR.iterdir()),'订阅目录已变化，保留原文件')
+    data=json.loads((FEED_DIR/'data').read_bytes())
+    need(data['owner']==owner and FEED_UNIT.read_bytes()==feed_unit(data) and
+         (FEED_DIR/'app.py').read_bytes()==FEED_APP.encode(),'订阅归属或程序版本不一致')
+    need(out('systemctl','show','--property=FragmentPath','--value',FEED_UNIT.name)==str(FEED_UNIT) and
+         not out('systemctl','show','--property=DropInPaths','--value',FEED_UNIT.name),'同名服务或额外覆盖配置冲突')
+    return data
+
+def feed_reply(current):
+    times={}
+    active=False
+    if current:
+        active=call('systemctl','is-active','--quiet',FEED_UNIT.name,ok=False).returncode==0
+        for digest in current['devices']:
+            if not re.fullmatch('[a-f0-9]{64}',digest):continue
+            try:times[digest]=int((Path('/run/yunzhan-feed')/digest).lstat().st_mtime)
+            except OSError:pass
+    obj=dict(Revision=current['revision'] if current else '',Active=active,Times=times)
+    print('YZ1|node|'+base64.b64encode(json.dumps(obj).encode()).decode(),flush=True)
+
+def feed_test(config):
+    import ssl
+    context=ssl.create_default_context()
+    for _ in range(16):
+        try:
+            with socket.create_connection(('127.0.0.1',config['port']),timeout=2) as sock:
+                with context.wrap_socket(sock,server_hostname=config['domain']) as tls:
+                    tls.sendall(b'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                    need(tls.recv(128).startswith(b'HTTP/1.1 404 '),'订阅自检未通过')
+            return
+        except OSError:time.sleep(.25)
+    raise Failure('HTTPS 自检失败，核对证书、端口和 systemd')
+
+def feed_manager(data):
+    op=data['operation']
+    owner=data['id']
+    need(op in ('status','publish','remove','devices') and re.fullmatch('[a-f0-9]{32}',owner),'订阅操作无效')
+    need(feed_safe(FEED_DIR.parent,True) and feed_safe(FEED_UNIT.parent,True),'订阅安装路径不安全')
+    current=feed_current(owner)
+    if op=='status':return feed_reply(current)
+    need((current['revision'] if current else '')==data['expected'],'订阅版本已改变，拒绝覆盖其他设备的更新')
+    unit=FEED_UNIT.name
+    if op=='remove':
+        need(current,'尚未部署订阅服务')
+        call('systemctl','disable','--now',unit)
+        need(stable_state(unit) in ('inactive','failed'),'停止订阅服务失败')
+        FEED_UNIT.unlink()
+        (FEED_DIR/'app.py').unlink()
+        (FEED_DIR/'data').unlink()
+        FEED_DIR.rmdir()
+        call('systemctl','daemon-reload')
+        return feed_reply(None)
+    domain,port,devices=data['domain'],data['port'],data['devices']
+    need(type(port) is int and 1024<=port<=65535 and re.fullmatch('[a-f0-9]{32}',data['revision']) and
+         data['revision']!=data['expected'],'订阅端口或版本无效')
+    need(not current or (current['domain'],current['port'])==(domain,port),'请先卸载原订阅再更换域名或端口')
+    need(isinstance(devices,list) and len(set(devices))==len(devices)<=16 and
+         all(re.fullmatch('[0-9a-f]{64}',v) for v in devices),'设备列表无效')
+    if op=='devices':
+        need(current and len(devices)<=len(current['devices']),'请核对设备授权')
+        data['profile']=current['profile'] if devices else ''
+    profile=base64.b64decode(data['profile'],validate=True)
+    need(len(profile)<=180000 and (not profile or profile.startswith(b'mode: rule\n') and b'\nproxies:\n' in profile and
+         b'\nproxy-groups:\n' in profile and b'\nrules:\n' in profile and b'type: wireguard' not in profile),'订阅内容无效')
+    meta=dict(domain=domain,port=port,devices=devices,owner=owner,revision=data['revision'],profile=data['profile'],serial='1')
+    feed_unit(meta)
+    if not current:
+        with socket.socket() as test:
+            try:test.bind(('0.0.0.0',port))
+            except OSError:raise Failure('订阅端口不可用')
+    meta['serial']=feed_credentials(domain,data['host'])
+    old=(FEED_DIR/'data').read_bytes() if current else None
+    if not current:FEED_DIR.mkdir(mode=0o700)
+    try:
+        if not current:feed_write(FEED_DIR/'app.py',FEED_APP.encode())
+        feed_write(FEED_DIR/'data',json.dumps(meta).encode())
+        feed_write(FEED_UNIT,feed_unit(meta))
+        call('systemctl','daemon-reload')
+        if not current:call('systemctl','enable',unit)
+        call('systemctl','restart',unit)
+        feed_test(meta)
+        need(stable_state(unit)=='active','订阅服务未运行')
+    except BaseException:
+        if current:
+            feed_write(FEED_DIR/'data',old)
+            feed_write(FEED_UNIT,feed_unit(current))
+            call('systemctl','daemon-reload')
+            call('systemctl','restart',unit)
+        else:
+            call('systemctl','disable','--now',unit,ok=False)
+            for path in (FEED_UNIT,FEED_DIR/'app.py',FEED_DIR/'data'):path.unlink(missing_ok=True)
+            FEED_DIR.rmdir()
+            call('systemctl','daemon-reload')
+        raise
+    return feed_reply(meta)
+
 def main(data):
     valid(data)
     peer=str(ipaddress.IPv4Address(os.environ['SSH_CONNECTION'].split()[0]))
@@ -1235,6 +1454,7 @@ def main(data):
         if lock:
             try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:raise Failure('另一项管理操作仍在执行，请稍后重试')
+        if data['act']=='feed':return feed_manager(data)
         if data['act']=='supervise':return standalone(data,peer,arch)
         manage(data,peer,target,arch,ram,free)
     finally:
@@ -1411,9 +1631,9 @@ def login_context(args):
 def batch(stream):
     # Only JSON follows the fixed-length program. Each request owns its own lock.
     for seq in range(1,17):
-        line=stream.readline(16385)
+        line=stream.readline(262145)
         if not line:return
-        need(len(line)<=16384 and line.endswith(b'\n'),'请求不完整')
+        need(len(line)<=(262144 if line.startswith(b'{"act":"feed",') else 16384) and line.endswith(b'\n'),'请求不完整')
         data=json.loads(line)
         need(type(data) is dict and data.get('kind') in KINDS,'协议无效')
         sibling_tables.clear()
