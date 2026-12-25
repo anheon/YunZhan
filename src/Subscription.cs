@@ -36,14 +36,35 @@ public static partial class Engine {
         }
         return entry;
     }
-    internal static string LocalProfile(Machine m,string previous){
+    // A full refresh may be linked to a Verge group extension installed outside
+    // the profile. Only reuse a recognised HF pair. Never edit the extensions.
+    internal static bool ExternalHf(string file,string main){
+        var dir=Path.GetDirectoryName(file);
+        var index=Path.Combine(Path.GetDirectoryName(dir),"profiles.yaml");
+        if(!File.Exists(index))return false;
+        LocalPath(index);
+        string record=Regex.Split(File.ReadAllText(index),@"(?m)^- uid: ")
+            .FirstOrDefault(s=>s.StartsWith(Path.GetFileNameWithoutExtension(file)+"\n",StringComparison.Ordinal)||
+                               s.StartsWith(Path.GetFileNameWithoutExtension(file)+"\r\n",StringComparison.Ordinal));
+        if(record==null)return false;
+        Func<string,string> read=kind=>{
+            var id=Regex.Match(record,@"(?m)^    "+kind+@": ([a-zA-Z0-9_-]{1,96})\r?$");
+            if(!id.Success)return "";
+            var path=Path.Combine(dir,id.Groups[1].Value+".yaml");
+            LocalPath(path);
+            return File.Exists(path)?File.ReadAllText(path):"";
+        };
+        var groups=read("groups");var rules=read("rules");
+        if(!(groups+rules).Contains(HfGroup))return false;
+        Check(Regex.IsMatch(groups,@"(?m)^ *- name: "+HfGroup+@"\s+type: select\s+proxies:\s+- DIRECT\s+- "+Regex.Escape(main)+@"\r?$")&&
+              rules.Contains("DOMAIN-SUFFIX,hf.co,"+HfGroup)&&rules.Contains("DOMAIN-SUFFIX,hf-mirror.com,DIRECT"),
+              "检测到其他 HF 扩展。请先核对 Clash 中的订阅策略组和规则，未覆盖原文件。");
+        return true;
+    }
+    internal static string LocalProfile(Machine m,string previous,bool replace=false,string linkedFile=null){
         m.CheckPolicy();var nodes=SubscriptionNodes(m);
-        string tag=LocalHeader(m),prefix="YZ",group="海外",head,tail,old="";
-        if(previous==null){
-            head=tag+prefix+"\n"+Header(7890).Replace("\r\n","\n").Replace("proxies:\n","");
-            head+=Preferences;
-            tail=PolicyTail(m.RouteMode,m.RuleTemplate);
-        }else{
+        string tag=LocalHeader(m),prefix="YZ",group="海外",head="",tail="",old="",groups="";
+        if(previous!=null){
             string s=previous.Replace("\r\n","\n");
             var first=Regex.Match(s,@"\A"+Regex.Escape(tag)+@"([a-zA-Z0-9_-]{1,32})\n");
             int a=s.IndexOf(BeginNodes,StringComparison.Ordinal),b=s.IndexOf(EndNodes,StringComparison.Ordinal);
@@ -57,6 +78,18 @@ public static partial class Engine {
                 !Regex.IsMatch(head+tail,@"(?m)^(?:proxies|proxy-groups):")&&
                 !Regex.IsMatch(old,@"(?m)^(?!proxies:|proxy-groups:)[a-zA-Z]"),"订阅结构已改变，请先核对原文件。");
             group=names[0].Groups[1].Value;
+            Check(group!=HfGroup,"原主出口与下载组重名，未覆盖。");
+            groups=old.Substring(names[0].Index);
+        }
+        bool full=previous==null||replace;
+        bool external=linkedFile!=null&&ExternalHf(linkedFile,group);
+        if(full){
+            Check(!external||m.RouteMode==0&&!m.DisableHf,"现有 Clash 扩展控制 HF 下载。请保留智能省流和下载组，或先在 Clash 中移除该扩展。");
+            head=tag+prefix+"\n"+Header(7890).Replace("\r\n","\n").Replace("proxies:\n","")+Preferences;
+            tail=PolicyTail(m,group);
+            // The extension prepends both HF rules; the standalone file must
+            // remain valid and fail direct if separated from the extension.
+            if(external)tail=tail.Replace("DOMAIN-SUFFIX,hf.co,"+HfGroup+"\n","DOMAIN-SUFFIX,hf.co,DIRECT\n");
         }
         var aliases=new List<string>();
         var buf=new StringBuilder(head+BeginNodes+"proxies:\n");
@@ -66,11 +99,27 @@ public static partial class Engine {
             aliases.Add(alias);
             buf.Append(LocalEntry(n,alias,old).Replace("\r\n","\n"));
         }
-        foreach(Match a in Regex.Matches(old,@"(?m)^ *(?:- )?name: ("+Regex.Escape(prefix)+@"-[a-zA-Z0-9-]+)$")){
-            string name=a.Groups[1].Value;
-            Check(aliases.Contains(name)||!(head+tail).Contains(name),"原规则仍引用 "+name+"，已保留原订阅。");
+        if(full)groups=PolicyGroup(group,aliases,m,external);
+        else{
+            // Update exactly one managed membership list. Keep the user's
+            // selection strategy, other groups, DNS and routing verbatim.
+            var member=Regex.Match(groups,@"\Aproxy-groups:\n  - name: [^\n]+\n    type: (?:select|fallback|url-test)\n    proxies: \[([^\n\]]+)\]\n");
+            Check(member.Success,"无法安全识别主出口，已保留原订阅。");
+            var slot=member.Groups[1];
+            var rest=groups.Remove(slot.Index,slot.Length);
+            foreach(Match a in Regex.Matches(old,@"(?m)^ *(?:- )?name: ("+Regex.Escape(prefix)+@"-[a-zA-Z0-9-]+)$")){
+                string name=a.Groups[1].Value;
+                Check(aliases.Contains(name)||!(head+tail+rest).Contains(name),"原规则或策略组仍引用 "+name+"，已保留原订阅。");
+            }
+            groups=rest.Insert(slot.Index,String.Join(", ",aliases));
         }
-        return buf.Append(PolicyGroup(group,aliases,m.SelectionMode)+EndNodes+tail).ToString();
+        Check(!external||!groups.Contains("name: "+HfGroup),"订阅与扩展中的 HF 下载组重复，请使用更新完整配置。");
+        var result=buf.Append(groups+EndNodes+tail).ToString();
+        Check(Regex.Matches(result,@"(?m)^rules:\s*$").Count==1&&Regex.IsMatch(tail,@"(?m)^ *- MATCH,[^\n]+$")&&
+              Regex.Matches(groups,@"(?m)^  - name: "+HfGroup+"$").Count<=1&&
+              (!tail.Contains(","+HfGroup+"\n")||external||groups.Contains("name: "+HfGroup)),"订阅的规则或下载组不完整，已保留原文件。");
+        Check(Encoding.UTF8.GetByteCount(result)<=2097152,"更新后的订阅超过 2 MB，未写入。");
+        return result;
     }
     static void LocalPath(string file){
         for(var d=new DirectoryInfo(Path.GetDirectoryName(file));d!=null;d=d.Parent)
@@ -127,7 +176,7 @@ public partial class Shell {
             Engine.Check(m.Clients().Any(),"没有可用节点，旧配置仍存在，请手动核对。");
             Engine.CheckRefresh(m);
             var old=File.ReadAllBytes(file);
-            string next=Engine.LocalProfile(m,new UTF8Encoding(false,true).GetString(old).TrimStart('\uFEFF'));
+            string next=Engine.LocalProfile(m,new UTF8Encoding(false,true).GetString(old).TrimStart('\uFEFF'),false,file);
             Engine.SaveLocal(file,old,next);
             history.Log(m.Id,"已更新本地订阅，请在 Clash 重新载入");
         }catch(Exception ex){MessageBox.Show("自动同步未完成，请核对原订阅。\n"+ex.Message,"云栈");}
@@ -139,12 +188,12 @@ public partial class Shell {
         string file=Engine.LocalTarget(m,profiles);
         bool linked=Path.GetDirectoryName(file)==profiles;
         byte[] old=File.Exists(file)?File.ReadAllBytes(file):null;
-        string next=Engine.LocalProfile(m,old==null?null:new UTF8Encoding(false,true).GetString(old).TrimStart('\uFEFF'));
-        if(replace)next=Engine.LocalProfile(m,null);
+        string next=Engine.LocalProfile(m,old==null?null:new UTF8Encoding(false,true).GetString(old).TrimStart('\uFEFF'),replace,linked?file:null);
         string summary=String.Join("\n",nodes.Select(n=>n.Label+"  "+n.Net+" "+n.Port+(n.External==null?"  云栈部署":"  已导入")));
-        string note=linked?"更新现有 Clash 本地订阅的节点和选择组，保留外部分流规则。更新后请在 Clash 中重新载入该订阅。":
+        string note=linked?"只更新节点和主出口成员，保留本地策略组、DNS 和规则。更新后请在 Clash 中重新载入该订阅。":
             "尚未检测到已关联的 Clash 本地订阅。首次使用时只需导入一次此文件。已有其他订阅时请先核对，避免重复导入。";
-        if(replace)note="将重新生成完整本地文件，覆盖原有 DNS、规则、别名和其他设置。原文件会加密备份。";
+        if(replace)note="将重新生成完整本地文件，替换原有 DNS、规则和组策略，保留主出口名称及 Clash 扩展。原文件会加密备份。";
+        if(linked&&Engine.ExternalHf(file,Regex.Match(next,@"proxy-groups:\n  - name: ([^\n]+)").Groups[1].Value))note+="\n已识别 Clash 的 HF 下载扩展，将继续使用现有开关。";
         if(!Ask("整机订阅 · "+m.Name,summary+"\n\n"+note+"\n仅包含已选的可用节点，原列表将被替换。文件含明文凭据，请勿分享。\n\n"+file))return;
         Engine.SaveLocal(file,old,next);
         history.Log(m.Id,"整机订阅 · "+nodes.Count+" 个节点");

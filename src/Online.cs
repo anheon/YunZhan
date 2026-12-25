@@ -111,7 +111,7 @@ public partial class Shell {
                     initial.Devices.Add(new FeedDevice{Name=name.Text.Trim(),Secret=Engine.RandomHex()});
                     PublishFeed(m,initial,"publish");
                 }),0,16))),12);
-            Add(Tip("部署独立的低权限服务，不修改防火墙。请自行核对 TCP 入站规则。没有证书时可使用「导出 FlClash 文件」。"),12);
+            Add(Tip("部署独立的低权限服务，不修改防火墙。请自行核对 TCP 入站规则。没有证书时可使用「导出手机配置」。"),12);
             return;
         }
         var active=receipt==null?"上次保存的配置":receipt.Active?"服务运行中":"服务未运行";
@@ -126,8 +126,7 @@ public partial class Shell {
             string last=receipt!=null&&receipt.Times.TryGetValue(d.Digest,out t)?
                 "最近下载  "+DateTimeOffset.FromUnixTimeSeconds(t).LocalDateTime.ToString("MM-dd HH:mm"):
                 "核对状态可查看服务本次启动后的下载时间";
-            Add(Card(V(Heading(d.Name,last),Pad(Actions(Btn("二维码",()=>CodeDialog(f.Link(d),d.Name+"   /   完整订阅")),
-                Lite("复制链接",()=>{if(Ask("复制订阅链接","链接可下载全部节点凭据。剪贴板历史可能保留副本，确认复制？"))Clipboard.SetText(f.Link(d));}),
+            Add(Card(V(Heading(d.Name,last),Pad(Actions(Btn("复制 HTTPS 链接",()=>{if(Ask("复制订阅链接","链接可下载全部节点凭据。剪贴板历史可能保留副本，确认复制？"))Clipboard.SetText(f.Link(d));}),
                 Lite("重置链接",()=>{var c=f.Copy();c.Devices[f.Devices.IndexOf(d)].Secret=Engine.RandomHex();PublishFeed(m,c,"devices");}),
                 Lite("撤销授权",()=>{var c=f.Copy();c.Devices.RemoveAt(f.Devices.IndexOf(d));PublishFeed(m,c,"devices");})),0,6)),White,14),8);
         }
