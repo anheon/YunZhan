@@ -56,6 +56,57 @@ class Remote(unittest.TestCase):
         if self.req['key']:self.assertNotIn(self.req['key'],capture.getvalue())
         self.assertNotIn(self.req['proof'],capture.getvalue())
         return capture.getvalue()
+    def prepare_reclaim(self):
+        self.runstep('install')
+        self.calls.clear()
+        self.m.update(reclaim_paths=lambda:None,stable_state=lambda svc:'active')
+    def test_reclaim_readonly_and_status(self):
+        import base64
+        self.prepare_reclaim()
+        root=self.m['ROOT']
+        before={p:p.read_bytes() for p in root.iterdir()}
+        for state,peer,ok,result in [('active','8.8.4.4',True,'ready'),('active','8.8.8.8',True,'source'),
+                                    ('inactive','8.8.4.4',False,'stopped'),('active','8.8.4.4',False,'attention')]:
+            self.m['stable_state']=lambda svc:state
+            self.healthy=ok
+            capture=io.StringIO()
+            with contextlib.redirect_stdout(capture):self.m['reclaim'](peer)
+            line=capture.getvalue().strip()
+            self.assertTrue(line.startswith('YZ1|node|'))
+            self.assertNotIn(self.req['key'],line)
+            record=json.loads(base64.b64decode(line.split('|')[2]))
+            self.assertEqual((record['Deployment'],record['Secret'],record['Status']),(self.req['id'],self.req['key'],result))
+        self.assertEqual(before,{p:p.read_bytes() for p in root.iterdir()})
+        self.assertEqual(self.calls,[])
+    def test_reclaim_invalid_request(self):
+        for fields in [dict(kind='wg'),dict(kind='vless'),dict(kind='hy2',source='arbitrary'),dict(kind='hy2',port=1234)]:
+            with self.assertRaises(self.m['Failure']):self.m['valid'](dict(fields,act='reclaim'))
+    def test_reclaim_rejects_drift(self):
+        self.prepare_reclaim()
+        path=self.m['ROOT']/'owner.json'
+        meta=json.loads(path.read_bytes())
+        for change in [dict(files=None),dict(check='0'*64),dict(port=3333),dict(id='0'*32)]:
+            path.write_text(json.dumps(dict(meta,**change)))
+            with self.assertRaises(self.m['Failure']):self.m['reclaim']('8.8.4.4')
+        path.write_text(json.dumps(meta))
+        (self.m['ROOT']/'config.json').write_text('{}')
+        with self.assertRaises(self.m['Failure']):self.m['reclaim']('8.8.4.4')
+    def test_reclaim_modified_templates(self):
+        self.prepare_reclaim()
+        root=self.m['ROOT']
+        path=root/'owner.json'
+        meta=json.loads(path.read_bytes())
+        unit=self.m['UNIT']
+        original=unit.read_bytes()
+        unit.write_bytes(original+b'# custom')
+        path.write_text(json.dumps(dict(meta,unit=self.m['sha'](unit.read_bytes()))))
+        with self.assertRaises(self.m['Failure']):self.m['reclaim']('8.8.4.4')
+        unit.write_bytes(original)
+        cfg=json.loads((root/'config.json').read_bytes())
+        cfg['inbounds'][0]['users'].append(dict(name='other',password='test'))
+        (root/'config.json').write_text(json.dumps(cfg))
+        path.write_text(json.dumps(dict(meta,files=self.m['inventory'](root))))
+        with self.assertRaises(self.m['Failure']):self.m['reclaim']('8.8.4.4')
     def test_change_credentials_and_recover_lost_reply(self):
         self.runstep('install')
         self.req.update(newPort=44550,newKey='e'*64,newProof=self.m['sha'](b'e'*64))
@@ -1454,30 +1505,148 @@ class Remote(unittest.TestCase):
         with self.assertRaisesRegex(self.m['Failure'],'设备'):self.m['feed_manager'](args)
         self.assertFalse(self.calls)
 
-    def test_feed_revoke_keeps_profile_and_rolls_back(self):
-        # Simulated systemd. Use only the disposable test folder.
+    def feed_fixture(self):
         import base64
-        cfg=dict(owner='a'*32,domain='feed.example.org',port=10443,serial='1',revision='b'*32,devices=['e'*64,'f'*64],
+        cfg=dict(owner='a'*32,domain='feed.example.org',port=10443,serial='7',revision='b'*32,devices=['e'*64,'f'*64],
                  profile=base64.b64encode(b'mode: rule\nproxies:\nproxy-groups:\nrules:\n').decode())
         folder=self.d/'reader'
         folder.mkdir()
-        original=json.dumps(cfg).encode()
-        (folder/'data').write_bytes(original)
+        (folder/'data').write_bytes(json.dumps(cfg).encode())
+        (folder/'app.py').write_bytes(self.m['FEED_APP'].encode())
         unit=self.d/'reader.service'
         unit.write_bytes(self.m['feed_unit'](cfg))
-        self.m.update(FEED_DIR=folder,FEED_UNIT=unit,feed_safe=lambda *a:True,feed_current=lambda owner:cfg,
-                      feed_credentials=lambda *a:'1',stable_state=lambda *a:'active',feed_reply=lambda value:value)
-        def fail(*a):raise self.m['Failure']('TLS')
-        self.m['feed_test']=fail
+        self.states=[]
+        def invoke(*a,**kw):
+            self.states.append(a[1])
+        self.m.update(FEED_DIR=folder,FEED_UNIT=unit,feed_safe=lambda *a:True,
+                      feed_current=lambda owner:json.loads((folder/'data').read_bytes()),
+                      feed_credentials=lambda *a:self.fail('revocation requested DNS'),
+                      stable_state=lambda *a:'active' if self.states[-1]=='start' else 'inactive',
+                      call=invoke,feed_test=lambda *a:None,feed_reply=lambda value:value)
         args=dict(operation='devices',id=cfg['owner'],expected=cfg['revision'],revision='c'*32,domain=cfg['domain'],
                   host='192.0.2.1',port=10443,devices=['f'*64],profile='')
-        with self.assertRaisesRegex(self.m['Failure'],'TLS'):self.m['feed_manager'](args)
-        self.assertEqual((folder/'data').read_bytes(),original)
-        self.m['feed_test']=lambda *a:None
+        return cfg,folder,unit,args
+
+    def test_revoke_without_dns(self):
+        cfg,folder,unit,args=self.feed_fixture()
+        original=unit.read_bytes()
+        result=self.m['feed_manager'](args)
+        self.assertEqual(result['devices'],args['devices'])
+        self.assertEqual(result['profile'],cfg['profile'])
+        self.assertEqual(result['serial'],'7')
+        self.assertEqual(unit.read_bytes(),original)
+        self.assertEqual(self.states,['stop','start'])
+        with self.assertRaises(self.m['Failure']):self.m['feed_manager'](args)
+        self.assertEqual(self.states,['stop','start'])
+
+    def test_revoke_tls_failure_does_not_restore_link(self):
+        cfg,folder,unit,args=self.feed_fixture()
+        def fail(*a):raise self.m['Failure']('TLS')
+        self.m['feed_test']=fail
         self.m['feed_manager'](args)
-        new=json.loads((folder/'data').read_bytes())
-        self.assertEqual(new['devices'],['f'*64])
-        self.assertEqual(new['profile'],cfg['profile'])
+        self.assertEqual(self.states,['stop','start','stop'])
+        self.assertEqual(json.loads((folder/'data').read_bytes())['devices'],args['devices'])
+
+    def test_revoke_all_clears_profile(self):
+        cfg,folder,unit,args=self.feed_fixture()
+        result=self.m['feed_manager'](dict(args,devices=[]))
+        self.assertEqual((result['profile'],result['devices']),('',[]))
+        self.assertEqual(self.states,['stop'])
+
+    def test_feed_uninstall_recovers_before_retry(self):
+        cfg,folder,unit,args=self.feed_fixture()
+        args['operation']='remove'
+        before={p:p.read_bytes() for p in [unit,*folder.iterdir()]}
+        unlink=Path.unlink
+        for target in before:
+            def busy(p,*a,**kw):
+                if p==target:raise PermissionError('busy')
+                return unlink(p,*a,**kw)
+            with patch.object(Path,'unlink',busy):
+                with self.assertRaisesRegex(self.m['Failure'],'重试卸载'):self.m['feed_manager'](args)
+            for p,content in before.items():self.assertEqual(p.read_bytes(),content)
+        self.m['feed_manager'](args)
+        self.assertFalse(unit.exists() or folder.exists())
+
+    def test_revision_can_finish_after_network_change(self):
+        self.req['kind']='hy2'
+        self.runstep('install')
+        self.req.update(newPort=44550,newKey='e'*64,newProof=self.m['sha'](b'e'*64))
+        self.runstep('repair')
+        self.m.update(isup=lambda:True,stable_state=lambda service:'active')
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.8.8 12345 1.2.3.4 22'}):
+            value=self.runstep('check')
+            self.assertIn('YZ1|revision|updated',value)
+            self.assertIn('YZ1|attention|'+'a'*64,value)
+            self.req['pin']='e'*64
+            with self.assertRaises(self.m['Failure']):self.runstep('check')
+
+    def test_reclaim_destination_change_explained(self):
+        self.prepare_reclaim()
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.4.4 12000 1.2.3.5 22'}):
+            with self.assertRaisesRegex(self.m['Failure'],'SSH 目标地址'):self.m['reclaim']('8.8.4.4')
+
+    def standalone_fixture(self,state):
+        import base64
+        m=self.m
+        key='jp-ss-download'
+        path=self.d/'opt'/key
+        path.mkdir(parents=True)
+        (self.d/'root').mkdir()
+        unit=self.d/'etc/systemd/system'/(key+'.service')
+        unit.parent.mkdir(parents=True)
+        unit.write_text('test')
+        for name in ('sing-box','fw','config.json'):(path/name).write_text('{}')
+        def mockpath(*a):
+            if str(a[0]).startswith('/'):return self.d/str(a[0])[1:]/Path(*a[1:])
+            return Path(*a)
+        def listing(folder,u,k):return {f.name:m['sha'](f.read_bytes()) for f in [unit,*path.iterdir()]}
+        def out(*a):
+            if '--property=FragmentPath' in a:return str(unit)
+            if '--property=NeedDaemonReload' in a:return 'no'
+            if '--property=MainPID' in a:return '10'
+            if a[0]=='ss' and self.state=='active':return 'users:(("sing-box",pid=10,fd=3))'
+            if a[0]=='nft' and self.state=='active':return 'tcp dport 23456 comment "jp-ss-download"'
+            return ''
+        def download(dest,*a):(dest/'sing-box').write_bytes(b'new')
+        self.state=state
+        self.calls.clear()
+        def fakecall(*a,**kw):
+            if a[0]=='systemctl':
+                self.calls.append(a[1])
+                if a[1]=='start':self.state='active'
+                if a[1]=='stop':self.state='inactive'
+        import shutil
+        m['shutil']=types.SimpleNamespace(copy2=shutil.copy2,disk_usage=lambda *a:types.SimpleNamespace(free=10**10))
+        m['tempfile']=types.SimpleNamespace(mkdtemp=lambda prefix,dir:tempfile.mkdtemp(dir=self.d/'root',prefix=prefix),
+                                            TemporaryDirectory=tempfile.TemporaryDirectory)
+        m.update(Path=mockpath,standalone_files=listing,out=out,call=fakecall,stable_state=lambda *a:self.state,
+                 core_version=lambda p:'1.11.0',download_core=download,standalone_fields=lambda *a:({'Port':23456},'dynamic',''))
+        def run(op):
+            data=dict(source=key,operation=op,seal=m['sha'](json.dumps([key,listing(path,unit,key)],sort_keys=True).encode()))
+            with contextlib.redirect_stdout(io.StringIO()) as capture:m['standalone'](data,'8.8.8.8','x86_64')
+            return json.loads(base64.b64decode(capture.getvalue().strip().split('|')[-1]))
+        return run
+
+    def test_restore_checks_client_reservations_and_real_ssh(self):
+        check=self.m['check_restore_port']
+        with patch.dict(os.environ,{'SSH_CONNECTION':'8.8.4.4 12000 1.2.3.5 2222'}):
+            for ports in (None,[23457],['23457'],[True],[-1],[65536]):
+                with self.assertRaises(self.m['Failure']):check(dict(reservedPorts=ports),23457)
+            with self.assertRaises(self.m['Failure']):check(dict(reservedPorts=[22]),2222)
+            check(dict(reservedPorts=[22,23457]),23456)
+
+    def test_upgrade_keeps_inactive(self):
+        result=self.standalone_fixture('inactive')('upgrade')
+        self.assertFalse(result['Running'])
+        self.assertNotIn('start',self.calls)
+
+    def test_failed_service_check_and_restart(self):
+        run=self.standalone_fixture('failed')
+        self.assertTrue(run('check')['Failed'])
+        self.assertEqual(self.calls,[])
+        self.assertTrue(run('start')['Running'])
+        self.assertEqual(self.calls,['start'])
 
     def test_incomplete_or_invalid_request(self):
         self.m['main']=lambda data:self.fail('bad request executed')

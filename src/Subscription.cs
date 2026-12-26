@@ -95,11 +95,46 @@ public static partial class Engine {
         }
         var aliases=new List<string>();
         var buf=new StringBuilder(head+BeginNodes+"proxies:\n");
+        var assigned=new Dictionary<string,string>();
+        var reserved=new HashSet<string>();
+        if(previous!=null){
+            // Preserve existing labels by stable identity. Older profiles have only
+            // protocol and port. Never give a removed label to a different node.
+            Check(old.StartsWith(BeginNodes+"proxies:\n"),"原节点区格式不支持，已保留订阅。");
+            string region=old.Substring((BeginNodes+"proxies:\n").Length,old.Length-groups.Length-(BeginNodes+"proxies:\n").Length);
+            var chunks=Regex.Split(region,@"(?m)^ {0,2}- name: ");
+            Check(chunks.Length>1&&chunks[0]=="","无法识别原节点区，已保留原订阅。");
+            foreach(var chunk in chunks.Skip(1)){
+                string alias=chunk.Split('\n')[0];
+                var label=Regex.Match(alias,@"\A"+Regex.Escape(prefix)+@"-(HY2|WireGuard|VLESS|AnyTLS|Shadowsocks)(?:-[0-9]+)*\z");
+                var port=Regex.Match(chunk,@"(?m)^ {2,4}port: ([0-9]{1,5})$");
+                var id=Regex.Match(chunk,@"(?m)^ {2,4}# yz-id ([0-9a-f]{32})$");
+                Check(label.Success&&port.Success&&reserved.Add(alias)&&!Regex.IsMatch(chunk,@"(?m)^ {0,2}- "),
+                    "节点区有自定义或重复节点，未覆盖。请先备份并核对手动修改。");
+                var found=nodes.SingleOrDefault(x=>x.Label==label.Groups[1].Value&&
+                    (id.Success?x.Id==id.Groups[1].Value:x.Port.ToString()==port.Groups[1].Value));
+                // A reclaimed import changes local identity. Require the same pinned server.
+                if(found==null&&id.Success)found=nodes.SingleOrDefault(x=>x.DeploymentId!=""&&
+                    x.Label==label.Groups[1].Value&&x.Port.ToString()==port.Groups[1].Value&&
+                    !String.IsNullOrEmpty(x.Pin)&&Regex.IsMatch(chunk,@"(?m)^ {2,4}fingerprint: '?"+Regex.Escape(x.Pin)+@"'?$"));
+                if(found!=null){
+                    Check(!assigned.ContainsKey(found.Id),"旧订阅中有重复节点，请核对后重试。");
+                    assigned.Add(found.Id,alias);
+                }
+            }
+        }
         foreach(var n in nodes){
-            string alias=prefix+"-"+n.Label;
-            if(aliases.Contains(alias))alias+="-"+n.Port;
+            string alias;
+            if(!assigned.TryGetValue(n.Id,out alias)){
+                string basic=prefix+"-"+n.Label;
+                alias=basic;
+                if(!reserved.Add(alias)){
+                    alias=basic+"-"+n.Port;
+                    for(int i=2;!reserved.Add(alias);i++)alias=basic+"-"+n.Port+"-"+i;
+                }
+            }
             aliases.Add(alias);
-            buf.Append(LocalEntry(n,alias,old).Replace("\r\n","\n"));
+            buf.Append(LocalEntry(n,alias,old).Replace("\r\n","\n")).Append("    # yz-id "+n.Id+"\n");
         }
         if(full)groups=PolicyGroup(group,aliases,m,external);
         else{

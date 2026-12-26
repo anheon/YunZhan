@@ -68,9 +68,12 @@ def existing(repo, route, field):
 
 def publish(tag, repo, commit, files, body):
     # Include unpublished drafts. Never edit releases, replace assets or move tags.
-    tags = existing(repo, "releases", "tag_name") + existing(repo, "tags", "name")
+    releases = existing(repo, "releases", "tag_name")
+    tags = existing(repo, "tags", "name")
+    if tag in tags and tag not in releases:
+        raise RuntimeError(f"{tag} exists without a release. Verify its commit and assets manually. No tags were changed.")
     if any(re.fullmatch("v" + VERSION, t) and numbers(t[1:]) >= numbers(tag[1:])
-           for t in tags):
+           for t in releases + tags):
         print(f"Skipping {tag}: same or newer version already exists.")
         return
     subprocess.run(["gh", "release", "create", tag, "--repo", repo, "--target", commit,

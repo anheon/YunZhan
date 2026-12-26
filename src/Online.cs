@@ -41,6 +41,15 @@ public sealed class FeedConfig {
 }
 internal sealed class FeedReceipt {
     public string Revision {get;set;}
+    public string Domain {get;set;}
+    public int Port {get;set;}
+    public int Count {get;set;}
+    internal FeedConfig RemoteConfig(){
+        Engine.Check(Count>=0&&Count<=16,"远端设备数量无效。");
+        var config=new FeedConfig{Domain=Domain,Port=Port,Revision=Revision};
+        config.Validate();
+        return config;
+    }
     public bool Active {get;set;}
     public Dictionary<string,long> Times {get;set;}
 }
@@ -81,6 +90,10 @@ public partial class Machine {
         return new JavaScriptSerializer().Serialize(new {act="feed",kind="hy2",id=Id,host=Host,operation=FeedOperation,
             expected=Feed==null?"":Feed.Revision,revision=next==null?"":next.Revision,domain=next==null?"":next.Domain,
             port=next==null?0:next.Port,devices=next==null?new string[0]:next.Devices.Select(d=>d.Digest).ToArray(),profile=profile});
+    }
+    internal bool UnexpectedRevision(FeedReceipt reply){
+        return reply!=null&&reply.Revision!=(Feed==null?"":Feed.Revision)&&
+            !(RemovingFeed&&reply.Revision=="")&&!(NextFeed!=null&&reply.Revision==NextFeed.Revision);
     }
     internal void ResolveFeed(FeedReceipt reply){
         Engine.Check(reply!=null&&reply.Times!=null&&reply.Times.Count<=16&&reply.Times.Values.All(t=>t>=0&&t<253402300800L),
@@ -128,8 +141,12 @@ public partial class Shell {
                 "核对状态可查看服务本次启动后的下载时间";
             Add(Card(V(Heading(d.Name,last),Pad(Actions(Btn("复制 HTTPS 链接",()=>{if(Ask("复制订阅链接","链接可下载全部节点凭据。剪贴板历史可能保留副本，确认复制？"))Clipboard.SetText(f.Link(d));}),
                 Lite("重置链接",()=>{var c=f.Copy();c.Devices[f.Devices.IndexOf(d)].Secret=Engine.RandomHex();PublishFeed(m,c,"devices");}),
-                Lite("撤销授权",()=>{var c=f.Copy();c.Devices.RemoveAt(f.Devices.IndexOf(d));PublishFeed(m,c,"devices");})),0,6)),White,14),8);
+                Lite("撤销授权",()=>{var c=f.Copy();c.Devices.RemoveAt(f.Devices.IndexOf(d));if(c.Devices.Count==0)c.Auto=false;PublishFeed(m,c,"devices");})),0,6)),White,14),8);
         }
+        if(f.Devices.Count>0)Add(Lite("紧急撤销全部链接",()=>{
+            var next=f.Copy();next.Devices.Clear();next.Auto=false;
+            PublishFeed(m,next,"devices");
+        }),10);
         if(f.Devices.Count<16){
             var name=Field("",28);
             Add(Card(V(Labeled("新设备名称",name),Pad(Btn("添加设备",()=>{
@@ -146,13 +163,32 @@ public partial class Shell {
             PublishFeed(m,m.Feed.Copy(),"publish",true);
         }));
     }
-    async void PublishFeed(Machine m,FeedConfig next,string op,bool automatic=false){
+    void FeedConflict(Machine m,FeedReceipt remote){
+        Page("我的服务器","订阅版本冲突",m.Name+" · 保留远端现有授权");
+        Add(Actions(Lite("返回管理",()=>Hub(m)),Btn("重新核对",()=>PublishFeed(m,null,"status"))));
+        if(remote.Revision==""){
+            Add(Tip("同一服务器未找到订阅服务。请核实主机身份后再清理本地订阅记录。"),12);
+            Add(Lite("清理本地订阅记录",()=>{
+                if(!Ask("清理失效记录","仅清除本机链接与待确认状态，保留节点和原备份。"))return;
+                var copy=m.DeepCopy();copy.Feed=copy.NextFeed=null;copy.RemovingFeed=false;
+                Engine.Snapshot(nodes);SaveManaged(m,copy);Hub(copy);
+            }),10);
+            return;
+        }
+        var observed=remote.RemoteConfig();
+        Add(Card(Heading(observed.Domain+" · TCP "+observed.Port,"远端有 "+remote.Count+" 台授权设备。建议先恢复最新档案。缺少最新备份时可重新绑定，届时所有设备都需重新添加。")),12);
+        Add(Btn("重新绑定并撤销全部链接",()=>PublishFeed(m,observed.Copy(),"devices",false,observed)),12);
+    }
+    async void PublishFeed(Machine m,FeedConfig next,string op,bool automatic=false,FeedConfig observed=null){
         if(busy||polling){subtitle.Text="正在刷新，请稍后重试。";return;}
         bool writing=op!="status";
         try{
-            Engine.Check(nodes.Contains(m)&&(!writing||!m.FeedPending),"请核对远端状态。");
+            bool recovery=observed!=null;
+            Engine.Check(!recovery||(!automatic&&op=="devices"&&next!=null&&next.Devices.Count==0),"请重新核对订阅。");
+            Engine.Check(nodes.Contains(m)&&(!writing||!m.FeedPending||recovery),"请核对远端状态。");
             var request=m.DeepCopy();
             request.FeedOperation=op;
+            if(recovery)request.Feed=observed;
             if(writing){
                 if(next!=null)next.Revision=Guid.NewGuid().ToString("N");
                 request.NextFeed=next;request.RemovingFeed=op=="remove";
@@ -161,10 +197,17 @@ public partial class Shell {
                     next.Domain+"   /   TCP "+next.Port+(op=="devices"?"\n只更新授权，保留上次发布的配置。设备授权 ":"\n发布已保存的节点和规则。设备授权 ")+next.Devices.Count+" 台。重启独立订阅服务，已撤销或重置的旧链接将失效。"+
                     (m.Feed==null?"\n将读取本机证书并建立 HTTPS 服务，不修改入站规则。":"")+
                     (op=="publish"&&!m.Clients().Any(n=>n.Kind!="wg"&&m.Included(n))?"\n没有可发布的节点，暂停全部下载。":"");
+                if(op=="devices"){
+                    note=next.Domain+" · TCP "+next.Port+"\n"+(next.Devices.Count==0?
+                        "撤销所有设备的订阅链接，清空在线配置并关闭自动同步。重新添加设备后才能下载。":
+                        "将更新设备授权并重启订阅服务。证书异常时暂停下载，保留新的授权。")+
+                        "\n已下载的节点凭据仍然有效。"+(recovery?"\n重新绑定会放弃本机旧授权及待确认操作。":"");
+                }
                 if(!automatic&&!Ask(op=="remove"?"卸载在线订阅":"发布在线订阅",m.Name+"\n"+note))return;
-                if(m.Feed!=null&&!automatic)Engine.Snapshot(nodes);
+                if((m.Feed!=null||recovery)&&!automatic)Engine.Snapshot(nodes);
+                var oldNext=m.NextFeed;bool oldRemove=m.RemovingFeed;
                 m.NextFeed=next;m.RemovingFeed=request.RemovingFeed;
-                try{Persist();}catch{m.NextFeed=null;m.RemovingFeed=false;throw;}
+                try{Persist();}catch{m.NextFeed=oldNext;m.RemovingFeed=oldRemove;throw;}
             }
             Busy(true);ReleaseMonitor();
             string blob=null;
@@ -172,12 +215,15 @@ public partial class Shell {
             var receipt=new JavaScriptSerializer{MaxJsonLength=4096,RecursionLimit=5}.Deserialize<FeedReceipt>(
                 Encoding.UTF8.GetString(Convert.FromBase64String(blob)));
             var before=m.Feed;var pending=m.NextFeed;bool removing=m.RemovingFeed;
+            if(!writing&&m.UnexpectedRevision(receipt)){FeedConflict(m,receipt);return;}
             m.ResolveFeed(receipt);
             try{Persist();}catch{m.Feed=before;m.NextFeed=pending;m.RemovingFeed=removing;throw;}
             if(writing)Engine.Check(m.Feed==next,"远端未应用本次修改。");
             history.Log(m.Id,"在线订阅 · "+(op=="remove"?"卸载":op=="publish"?"同步":op=="devices"?"更新授权":"状态核对"));
             if(!automatic){Online(m,receipt);if(op=="status"&&pending!=null&&m.Feed!=pending)subtitle.Text="上次修改未生效，已保留原授权。";}
             else subtitle.Text="在线订阅已更新，客户端刷新后生效。";
+            if(op=="devices"&&!receipt.Active)subtitle.Text=next.Devices.Count==0?
+                "已撤销全部链接，订阅已暂停。":"新授权已保存，订阅服务已暂停。请核对证书和服务后立即同步。";
         }catch(Exception ex){
             if(!automatic&&nodes.Contains(m)&&m.FeedPending)Online(m);
             MessageBox.Show("在线订阅操作未完成。请核对远端状态，旧链接可能仍有效。\n"+ex.Message,"云栈");

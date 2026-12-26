@@ -56,7 +56,7 @@ class ReleaseTest(unittest.TestCase):
     @patch("release.subprocess.run")
     @patch("release.subprocess.check_output")
     def test_no_overwrite_or_downgrade(self, read, create):
-        for releases, tags in [("v1.5.0", ""), ("", "v1.5.0"), ("v1.10.0", "v1.4.1")]:
+        for releases, tags in [("v1.5.0", ""), ("", "v1.5.1"), ("v1.10.0", "v1.4.1")]:
             read.side_effect = [releases, tags]
             release.publish("v1.5.0", "owner/repo", "sha", [], "notes")
             create.assert_not_called()
@@ -66,6 +66,13 @@ class ReleaseTest(unittest.TestCase):
     def test_api_failure_stops_publication(self, read, create):
         with self.assertRaises(subprocess.CalledProcessError):
             release.publish("v1.5.0", "owner/repo", "sha", [], "notes")
+        create.assert_not_called()
+
+    @patch("release.subprocess.run")
+    @patch("release.subprocess.check_output", side_effect=["", "v1.5.0\n"])
+    def test_incomplete_publication_requires_review(self, read, create):
+        with self.assertRaisesRegex(RuntimeError, "without a release"):
+            release.publish("v1.5.0", "owner/repo", "abc", [], "notes")
         create.assert_not_called()
 
     @patch("release.subprocess.run")

@@ -867,7 +867,115 @@ public class Test {
     var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(image));
     using(var f=File.Create(Path.Combine(root,s+".png")))enc.Save(f);
  }
+ static void Test351(){
+    var server=Machine.New();server.Host="1.1.1.1";server.Name="Offline";
+    var tls=server.Instances().Single(x=>x.Kind=="anytls");
+    tls.Pin=new string('f',64);tls.State="已部署";
+    server.Pin=new string('a',64);server.State="已停止";server.DeploymentId=new string('b',32);
+    var v=server.ImportTarget("vless");v.ImportSource="sing";v.ImportAccount="";
+    Req(v.DeploymentId==""&&!v.InUse&&v.Owner==server.Id&&Engine.Payload(v,"import-node").Contains("\"kind\":\"vless\""));
+    Engine.CheckRefresh(server);Engine.CheckRefresh(server,true);
+    Req(Engine.SubscriptionNodes(server).Single()==tls&&Engine.Unavailable(server).Single()==server);
+    server.MonitorMode=true;server.State="已部署";Engine.CheckRefresh(server,true);
+    server.MonitorMode=false;server.State="需检查";MustFail(()=>Engine.CheckRefresh(server,true));
+    server.ExcludedClients.Add(server.Id);Engine.CheckRefresh(server,true);server.ExcludedClients.Clear();
+    server.NextPort=44550;server.NextPassword=new string('e',64);
+    var handler=typeof(Engine).GetMethod("Reply",BindingFlags.Static|BindingFlags.NonPublic);
+    Action<string> reconcile=pin=>handler.Invoke(null,new object[]{server,"check",new Action<string>(s=>{}),
+        new[]{"YZ1|revision|updated","YZ1|access|fixed","YZ1|source|changed","YZ1|attention|"+pin},new Func<int>(()=>0),null});
+    MustFail(()=>reconcile(new string('f',64)));Req(server.NextPort==44550);
+    reconcile(server.Pin);Req(server.Port==44550&&server.NextPort==0&&server.Password==new string('e',64)&&!server.Ready);
+    var n=new ClientNode{Kind="ss",Port=23456,Secret=Convert.ToBase64String(new byte[16])};
+    server.Bindings.Add(new BindingRecord{Node=n,Source="jp-ss-download",Running=true,Seal=new string('e',64)});
+    var restored=Engine.Merge(new List<Machine>(),new List<Machine>{server}).Single();
+    Req(restored.Bindings[0].Unverified&&!restored.Bindings[0].Running&&!restored.Clients().Any()&&server.Bindings[0].Running);
+    MustFail(()=>server.CheckBoundPort("jp-ss-download",tls.Port));
+    server.Imports.Add(new ClientNode{Kind="ss",Port=23457,Secret=n.Secret});
+    MustFail(()=>server.CheckBoundPort("jp-ss-download",23457));
+    server.CheckBoundPort("jp-ss-download",23456);
+    server.AdminSource="jp-ss-download";server.AdminOperation="restore";
+    var request=server.AdminRequest();
+    Req(request.Contains("\"reservedPorts\":[")&&request.Contains("23457")&&request.Contains(tls.Port.ToString())&&!request.Contains("23456"));
+    var original=Machine.New();original.Host=server.Host;original.Name=server.Name;
+    var manual=new ClientNode{Kind="hy2",Port=39184,Secret=server.Password,Pin=server.Pin,Sni="custom.example.org"};
+    original.Imports.Add(manual);
+    string text=Engine.LocalProfile(original,null);
+    var other=new ClientNode{Kind="hy2",Port=2048,Secret=server.Password,Pin=server.Pin,Sni="other.example.org"};
+    original.Imports.Add(other);
+    var both=Engine.LocalProfile(original,text);
+    Req(both.Contains("name: YZ-HY2\n    server: 1.1.1.1\n    port: 39184\n")&&both.Contains("name: YZ-HY2-2048\n"));
+    Req(Engine.LocalProfile(original,both)==both);
+    var legacy=System.Text.RegularExpressions.Regex.Replace(text,@"(?m)^    # yz-id [0-9a-f]{32}\n","");
+    int start=legacy.IndexOf("  - name: YZ-HY2\n"),stop=legacy.IndexOf("proxy-groups:\n");
+    string compact=legacy.Substring(0,start)+System.Text.RegularExpressions.Regex.Replace(legacy.Substring(start,stop-start),@"(?m)^  ","")+legacy.Substring(stop);
+    Req(Engine.LocalProfile(original,compact)==both);
+    manual.Port=49184;
+    Req(Engine.LocalProfile(original,both).Contains("name: YZ-HY2\n    server: 1.1.1.1\n    port: 49184\n"));
+    manual.Port=39184;
+    original.Imports.Remove(manual);
+    Req(Engine.LocalProfile(original,both).Contains("proxies: [YZ-HY2-2048]"));
+    MustFail(()=>Engine.LocalProfile(original,both.Replace("proxy-groups:\n","  - name: my-local\n    type: direct\nproxy-groups:\n")));
+    File.WriteAllText(Path.Combine(root,"stable-alias.yaml"),both);
+    foreach(string cidr in new[]{"10/8","010.0.0.1/8","10.0.0.0/08","10.0.0.0/-0"})
+        MustFail(()=>Engine.ReadRules("rules:\n  - IP-CIDR,"+cidr+",DIRECT\n  - MATCH,main"));
+    var receipt=new FeedReceipt{Revision=new string('9',32),Domain="feed.example.org",Port=10443,Count=12};
+    Req(original.UnexpectedRevision(receipt)&&receipt.RemoteConfig().Devices.Count==0);
+    receipt.Count=17;MustFail(()=>receipt.RemoteConfig());
+    using(var db=new History(true)){
+        long day=new DateTimeOffset(new DateTime(2024,5,15)).ToUnixTimeSeconds();
+        db.Record("m",new Sample{Boot="same",At=day-1,Rx=12});
+        db.Record("m",new Sample{Boot="same",At=day+1,Rx=1000000012});
+        Req(db.Last("m").Delta==1000000000&&db.Csv().Contains("m,2024-05-15,1000000000"));
+        long month=new DateTimeOffset(new DateTime(2024,6,1)).ToUnixTimeSeconds();
+        db.Record("m",new Sample{Boot="same",At=month+1,Rx=1200000012});
+        Req(db.Last("m").Delta==-1);
+        db.Record("now",new Sample{Boot="new",At=History.Now,Rx=20});
+        Req(db.HasGap("now"));db.Clear();Req(!db.HasGap("now"));
+    }
+    Console.WriteLine("3.5.1 recovery, exclusions, port reservations, stable aliases, CIDRs and traffic OK");
+ }
+ static void TestReclaim(){
+    Test351();
+    var host=Machine.New();host.Host="1.1.1.1";host.Name="演示服务器";
+    var a=host.Instances().Single(x=>x.Kind=="anytls");a.Pin=new string('e',64);a.State="已部署";
+    string dep=new string('3',32),secret=new string('2',64),pin=new string('b',64);
+    Func<string,string> receipt=state=>Convert.ToBase64String(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(
+         new {Kind="hy2",Deployment=dep,Secret=secret,Port=39184,Pin=pin,Status=state,Access="fixed"})));
+    string blob=receipt("ready");
+    var copy=Engine.PreviewReclaim(host,"hy2",blob);
+    Req(!host.InUse&&copy.Id==host.Id&&copy.DeploymentId==dep&&copy.Ready&&copy.Password==secret);
+    Req(copy.Extra.Single(x=>x.Kind=="anytls").Password==a.Password&&Engine.SubscriptionNodes(copy).Count==2);
+    Req(Engine.Payload(copy,"check").Contains("\"id\":\""+dep+"\"")&&!Engine.Payload(copy,"check").Contains(secret));
+    Req(Engine.Payload(host,"reclaim").Contains("{\"act\":\"reclaim\",\"kind\":\"hy2\"}"));
+    var path=Path.Combine(root,"reclaim.db");
+    Engine.Save(path,new List<Machine>{copy});
+    var saved=Engine.Read(path).Single();
+    Req(saved.DeploymentId==dep&&saved.Id==host.Id&&Engine.SubscriptionNodes(saved).Count==2);
+    Engine.AcceptReply(saved,"remove","removed","ok",0);
+    Req(saved.DeploymentId==""&&!saved.InUse&&saved.Extra.Single(x=>x.Kind=="anytls").Ready);
+    MustFail(()=>Engine.PreviewReclaim(copy,"hy2",blob));
+    MustFail(()=>Engine.PreviewReclaim(host,"wg",blob));
+    MustFail(()=>Engine.PreviewReclaim(host,"anytls",blob));
+    MustFail(()=>Engine.PreviewReclaim(host,"hy2",receipt("unknown")));
+    MustFail(()=>Engine.PreviewReclaim(host,"hy2","!"));
+    foreach(var state in new[]{"source","stopped","attention"}){
+        var pending=Engine.PreviewReclaim(host,"hy2",receipt(state));
+        Req(pending.InUse&&!pending.Ready&&Engine.SubscriptionNodes(pending).Count==1);
+    }
+    var manual=new ClientNode{Kind="hy2",Port=39184,Secret=secret,Pin=pin,Sni="yunzhan.invalid"};
+    host.Imports.Add(manual);host.ExcludedClients.Add(manual.Id);
+    var merged=Engine.PreviewReclaim(host,"hy2",blob);
+    Req(merged.Imports.Count==0&&host.Imports.Count==1&&!merged.Included(merged));
+    manual.Sni="custom.example.org";
+    var pinned=Engine.PreviewReclaim(host,"hy2",blob);
+    Req(ClientNode.FromMachine(pinned).Sni==manual.Sni&&Engine.Bundle(new[]{pinned}).Contains("sni: custom.example.org"));
+    manual.Secret="different";
+    MustFail(()=>Engine.PreviewReclaim(host,"hy2",blob));
+    Req(!host.InUse&&host.Imports.Count==1&&a.Ready);
+    Console.WriteLine("Native reclaim, stable profile IDs, import conflicts, backup and subscription OK");
+ }
  static void TestModes(){
+    TestReclaim();
     Req(Shell.DiscoveredKind("jp-hy2.service")=="HY2"&&Shell.DiscoveredKind("wg-quick@wg0.service")=="WireGuard");
     Req(Shell.DiscoveredKind("yunzhan-anytls.service")=="AnyTLS"&&Shell.DiscoveredKind("ssh.service")=="");
     var host=Machine.New();host.Host="1.1.1.1";host.Name="演示服务器";
@@ -926,6 +1034,7 @@ public class Test {
     var manual=Engine.ClientProfile(Engine.SubscriptionNodes(exception),exception,true);
     Req(manual.IndexOf("amazon.com,DIRECT")<manual.IndexOf("amazon.com,海外")&&
         manual.Contains("'+.amazon.com': ['https://223.5.5.5/dns-query#DIRECT'"));
+    Req(manual.Contains("'+.aws.amazon.com': ['https://223.5.5.5/dns-query#DIRECT'"));
     var desktop=Engine.ClientProfile(Engine.SubscriptionNodes(m),m,false);
     Req(desktop.Substring(desktop.IndexOf("proxy-groups:"))==mobile.Substring(mobile.IndexOf("proxy-groups:")));
     var edit=m.DeepCopy();
@@ -1139,15 +1248,15 @@ public class Test {
     var original=ui;
     try{
         var guide=new Shell.GuideView();ui=guide.Root;
-        Req(guide.Selected=="快速上手"&&guide.Matches==17&&guide.Titles.Contains("管理模式"));
+        Req(guide.Selected=="快速上手"&&guide.Matches==18&&guide.Titles.Contains("管理模式")&&guide.Titles.Contains("重新接管云栈节点"));
         Snap("guide",920,720);Snap("guide-small",665,470);
         foreach(var name in guide.Titles){guide.Select(name);Req(guide.Selected==name);}
         guide.Search.Text="passPHRASE";Req(guide.Matches>=2);
         guide.Search.Text="权限过宽";Req(guide.Matches>=2);
         Snap("guide-search",900,640);
-        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==17);
+        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==18);
         guide.Search.Text="yz_no_such_topic";Req(guide.Selected==null&&guide.Matches==0);
-        guide.Select("添加服务器");Req(guide.Matches==17&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
+        guide.Select("添加服务器");Req(guide.Matches==18&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
         Console.WriteLine("Embedded guide: chapters, search, no results and reset OK");
     }finally{ui=original;}
  }
@@ -1262,7 +1371,7 @@ public class Test {
    }
    Console.WriteLine("DPAPI, template, input validation OK");
    var app=new Application();System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
-   window=new Shell(true);ui=(FrameworkElement)window.Content;window.Content=null;
+   window=new Shell(true);Req(window.Title.Contains(AppUpdate.Current.ToString(3)));ui=(FrameworkElement)window.Content;window.Content=null;
    Snap("home");Snap("small",925,615);
     window.ServersTest();Snap("servers");
     window.EditTest();Snap("new");Snap("new-small",925,610);window.PasswordModeTest();Snap("password-mode");TestGuide();

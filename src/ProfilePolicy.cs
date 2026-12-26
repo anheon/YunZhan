@@ -55,6 +55,7 @@ public static partial class Engine {
                 var parts=fields[1].Split('/');System.Net.IPAddress ip;int bits;
                 bool v6=fields[0]=="IP-CIDR6";
                 Check(parts.Length==2&&System.Net.IPAddress.TryParse(parts[0],out ip)&&ip.GetAddressBytes().Length==(v6?16:4)&&
+                    (v6?parts[0].Contains(":"):parts[0]==ip.ToString())&&Regex.IsMatch(parts[1],@"\A(?:0|[1-9][0-9]{0,2})\z")&&
                     int.TryParse(parts[1],out bits)&&bits>=0&&bits<=(v6?128:32),"无效的 IP 网段。");
             }
             if(fields[i]==HfGroup)Check(fields[0]=="DOMAIN-SUFFIX"&&fields[1]=="hf.co","HF 下载组仅支持 hf.co 后缀规则。");
@@ -163,12 +164,19 @@ public static partial class Engine {
             }
             // Mirror the first matching suffix in DNS, including exceptions to broad service lists.
             var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var suffixes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
             foreach(var line in rules.Split('\n')){
                 var fields=line.Trim().Split(',');
                 if(fields.Length!=3||fields[0]!="- DOMAIN-SUFFIX"&&fields[0]!="- DOMAIN"||!Machine.DomainOK(fields[1].ToLowerInvariant()))continue;
                 string domain=(fields[0]=="- DOMAIN"?"":"+.")+fields[1];
                 if(!seen.Add(domain))continue;
                 string servers=fields[2]=="海外"?abroad:local;
+                // DNS favours a specific hostname, routing favours the first match.
+                for(string part=fields[1];part.Contains(".");part=part.Substring(part.IndexOf('.')+1)){
+                    string prior;
+                    if(suffixes.TryGetValue(part,out prior)){servers=prior;break;}
+                }
+                if(fields[0]=="- DOMAIN-SUFFIX")suffixes[fields[1]]=servers;
                 b.Append("    '"+domain+"': "+servers+"\n");
             }
         }
@@ -188,9 +196,15 @@ public static partial class Engine {
         return output.Append(PolicyGroup("海外",aliases,settings)).Append(PolicyTail(settings)).ToString();
     }
     const string Preferences="unified-delay: true\ntcp-concurrent: true\nprofile:\n  store-selected: true\n  store-fake-ip: true\n";
+    internal static IEnumerable<Machine> Unavailable(Machine m){
+        return m.Instances(false).Where(n=>n.InUse&&(!n.Ready||n.Pending||n.Missing))
+            .Concat(m.Bindings.Where(b=>!b.Running).Select(b=>b.Node.AsClient(m)));
+    }
     internal static void CheckRefresh(Machine m,bool online=false){
-        Check(!m.Instances(false).Any(n=>(!online||n.Kind!="wg")&&m.Included(n)&&(n.Pending||n.HasProfile&&!n.Ready))&&
-            !m.Bindings.Any(b=>m.Included(b.Node.AsClient(m))&&!b.Running),"部分节点已停止或状态不明，已暂停同步。请核对或取消勾选。");
+        bool blocked=m.Instances(false).Any(n=>(!online||n.Kind!="wg")&&m.Included(n)&&
+            !n.MonitorMode&&(n.Pending||n.Missing||n.HasProfile&&!n.Ready&&n.State!="已停止"))||
+            m.Bindings.Any(b=>m.Included(b.Node.AsClient(m))&&(b.Unverified||b.Failed));
+        Check(!blocked,"部分节点状态不明。请检查或在订阅管理中排除后保存。");
     }
     internal static byte[] PreviousProfile(Machine m,string path){
         var file=Path.Combine(Home,"subscriptions",Path.GetFileName(path)+".previous.dpapi");
@@ -219,6 +233,14 @@ public partial class Shell {
     }
     Func<Machine> PolicyPanel(Machine root,Dictionary<Machine,CheckBox> selected){
         var route=Choice(root.RouteMode,"智能省流","全局代理 · 保留局域网","自定义规则");
+        var unavailable=Engine.Unavailable(root).Select(n=>new {
+            Node=n,Exclude=Option("排除 "+n.Label+" "+n.Port+"（当前不可用）",!root.Included(n))
+        }).ToList();
+        if(unavailable.Count>0){
+            var options=V(T("已停止和仅监控的节点暂不发布。状态不明的节点需先检查，或勾选排除并保存。",13,Muted));
+            foreach(var u in unavailable)options.Children.Add(Pad(u.Exclude,0,6));
+            Add(Card(options),10);
+        }
         var strategy=Choice(root.SelectionMode,"手动选择","故障转移","自动测速");
         route.HorizontalAlignment=strategy.HorizontalAlignment=HorizontalAlignment.Stretch;
         var dns=Option("智能 DNS",!root.DisableDns);
@@ -253,7 +275,11 @@ public partial class Shell {
             copy.RuleTemplate=template;copy.CheckPolicy();
             copy.ExcludedClients=root.ExcludedClients.Where(id=>!selected.Keys.Any(n=>n.Id==id))
                 .Concat(selected.Where(p=>p.Value.IsChecked!=true).Select(p=>p.Key.Id)).Distinct().ToList();
-            copy.IncludeWireGuard=selected.Any(p=>p.Key.Kind=="wg"&&p.Value.IsChecked==true);
+            foreach(var u in unavailable){
+                copy.ExcludedClients.RemoveAll(id=>id==u.Node.Id);
+                if(u.Exclude.IsChecked==true)copy.ExcludedClients.Add(u.Node.Id);
+            }
+            if(selected.Any(p=>p.Key.Kind=="wg"))copy.IncludeWireGuard=selected.Any(p=>p.Key.Kind=="wg"&&p.Value.IsChecked==true);
             return copy;
         };
         Action save=()=>{

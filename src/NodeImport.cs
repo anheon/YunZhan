@@ -45,7 +45,7 @@ public sealed class ClientNode {
         Engine.Validate(m);
         Engine.Check(m.Ready&&!m.Pending&&!m.Missing,"请先核对节点。");
         Engine.Check(m.Kind!="wg","WireGuard 请使用 YAML 文件导出。");
-        var n=new ClientNode{Kind=m.Kind,Port=m.Port,Secret=m.Password,Sni="yunzhan.invalid",Pin=m.Pin};
+        var n=new ClientNode{Kind=m.Kind,Port=m.Port,Secret=m.Password,Sni=m.ClientSni==""?"yunzhan.invalid":m.ClientSni,Pin=m.Pin};
         if(n.Kind=="vless"){
             n.Secret=Guid.ParseExact(m.Password.Substring(0,32),"N").ToString();
             n.Sni=m.Domain;n.PublicKey=m.PublicKey;n.ShortId=m.Password.Substring(32,16);n.Pin="";
@@ -115,6 +115,12 @@ public partial class Machine {
     public List<ClientNode> Imports=new List<ClientNode>();
     [ScriptIgnore] internal ClientNode External;
     internal string ImportSource,ImportAccount;
+    internal Machine ImportTarget(string kind){
+        var target=New();
+        target.Host=Host;target.Ssh=Ssh;target.Name=Name;target.Lightsail=Lightsail;
+        target.CopyIdentity(this);target.Kind=kind;target.Owner=Id;target.ParentKey=InlineKey;
+        return target;
+    }
     internal IEnumerable<Machine> Clients(){
         return Instances().Where(x=>x.Ready&&!x.Pending&&!x.Missing).Concat(Imports.Select(n=>n.AsClient(this))).Concat(Bindings.Where(b=>b.Running).Select(b=>b.Node.AsClient(this)));
     }

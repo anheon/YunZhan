@@ -68,9 +68,10 @@ public static partial class Engine {
         Check(new FileInfo(path).Length<4194304,"备份过大。");
         var rows=new JavaScriptSerializer().Deserialize<List<Machine>>(Encoding.UTF8.GetString(Transfer(File.ReadAllBytes(path),pass,false)));
         ValidateRows(rows);
+        foreach(var root in rows)root.MarkRestored();
         foreach(var root in rows)foreach(var n in root.Instances(false)){
             n.SshAuth=n.LoginMode;
-            n.KeyFile=n.ProtectedKey=n.ParentKey="";n.Reopen();if(n.HasProfile)n.State="需检查";
+            n.KeyFile=n.ProtectedKey=n.ParentKey="";n.Reopen();
         }
         return rows;
     }

@@ -123,7 +123,7 @@ public partial class Shell {
             Pad(Meter("内存",s.Mem,s.MemoryTotal>0?"共 "+SizeOf(s.MemoryTotal):"当前使用率"),7,0,7),
             Pad(Meter("磁盘",s.Disk,s.DiskTotal>0?"剩余 "+SizeOf(s.DiskFree):"当前使用率"),14)),0,15));
         var network=stale?"上次记录":!s.RateKnown?"等待下一次采样":"下载 "+SizeOf(s.Down)+"/s     上传 "+SizeOf(s.Sent)+"/s";
-        status.Children.Add(Pad(Split(T("本月已记录流量  "+SizeOf(history.Total(m.Id,true)),14,Ink,true),
+        status.Children.Add(Pad(Split(T("本月已记录流量  "+SizeOf(history.Total(m.Id,true))+(history.HasGap(m.Id)?" · 采样不完整":"")+" · 以云商账单为准",14,Ink,true),
             T(network,13,Muted)),0,16));
         return Card(status);
     }

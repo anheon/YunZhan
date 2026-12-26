@@ -43,7 +43,10 @@ def out(*args):
     return call(*args).stdout.decode('utf-8','replace').strip()
 def valid(data):
     need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
-    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node','supervise','feed'],'未知操作')
+    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node','supervise','feed','reclaim'],'未知操作')
+    if data['act']=='reclaim':
+        need(set(data)=={'act','kind'} and data['kind'] in ('hy2','anytls'),'重新接管请求无效')
+        return
     if data['act'] in ('inspect','stats','import-node','supervise','feed'):return
     need(type(data['port']) is int and 1024<=data['port']<=65535,'服务端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
@@ -1005,7 +1008,7 @@ def standalone_health(key,port,running):
 def standalone_state(key,port,running):
     svc=key+'.service'
     net=STANDALONE[key][1]
-    need(stable_state(svc)==('active' if running else 'inactive'),'服务状态异常')
+    need(stable_state(svc) in (('active',) if running else ('inactive','failed')),'服务状态异常')
     rows=out('ss','-Hlunp' if net=='udp' else '-Hltnp','sport','=',':'+str(port)).splitlines()
     rules=[r for r in out('nft','list','chain','inet','filter','input').splitlines() if 'comment "'+key+'"' in r]
     if running:
@@ -1013,6 +1016,13 @@ def standalone_state(key,port,running):
         need(re.fullmatch('[1-9][0-9]*',pid) and rows and all(set(re.findall(r'\bpid=(\d+)\b',r))=={pid} for r in rows)
              and len(rules)==1 and net+' dport '+str(port)+' ' in rules[0],'监听进程或防火墙规则不匹配')
     else:need(not rows and not rules,'停止后端口或规则仍在使用')
+
+def check_restore_port(data,port):
+    reserved=data.get('reservedPorts')
+    need(type(reserved) is list and len(reserved)<=64 and
+         all(type(p) is int and 1<=p<=65535 for p in reserved),'缺少有效的本机端口清单')
+    need(port not in reserved and port!=int(os.environ['SSH_CONNECTION'].split()[3]),
+         '备份端口与 SSH、订阅或其他节点冲突，服务未改动')
 
 def standalone(data,peer,arch):
     key=data.get('source')
@@ -1035,13 +1045,14 @@ def standalone(data,peer,arch):
     fw=node_file(helper)
     fields,source,pattern=standalone_fields(key,cfg,fw,folder)
     port=fields['Port']
-    was=stable_state(svc)=='active'
+    initial=stable_state(svc)
+    was=initial=='active'
     if was:
         pid=out('systemctl','show','--property=MainPID','--value',svc)
         need(re.fullmatch('[1-9][0-9]*',pid) and Path('/proc',pid,'exe').samefile(binary),'实际运行内核与目录不匹配')
     standalone_health(key,port,was)
     def result(active,backup=''):
-        record=dict(Source=key,Seal=seal(files),Dynamic=source=='dynamic',Running=active,Node=fields,Backup=backup,BackupSeal=previous_seal if backup else '')
+        record=dict(Source=key,Seal=seal(files),Dynamic=source=='dynamic',Running=active,Failed=not active and action!='remove' and stable_state(svc)=='failed',Node=fields,Backup=backup,BackupSeal=previous_seal if backup else '')
         encoded=base64.b64encode(json.dumps(record).encode()).decode()
         need(len(encoded)<=4096,'服务回执过大')
         print('YZ1|node|'+encoded,flush=True)
@@ -1065,6 +1076,7 @@ def standalone(data,peer,arch):
             raise
         return result(action!='stop')
     if action=='upgrade':
+        need(initial!='failed','请先恢复故障服务，再升级内核')
         current=core_version(binary)
         if current==VERSION:return result(was)
         need(tuple(map(int,current.split('.')))<tuple(map(int,VERSION.split('.'))),'禁止降级内核')
@@ -1137,6 +1149,7 @@ def standalone(data,peer,arch):
             need(original[svc]==files[svc] and seal(original)==data.get('backupSeal'),'备份校验失败')
             fields,source,_=standalone_fields(key,json.loads(node_file(stage/config.name)),node_file(stage/helper.name),stage)
             newport=fields['Port']
+            check_restore_port(data,newport)
             need(source in ('dynamic',peer),'备份中的固定来源已改变')
             if newport!=port:need(not out('ss','-Hlnut','sport','=',':'+str(newport)),'原端口被占用')
             call(stage/binary.name,'check','-c',stage/config.name)
@@ -1172,8 +1185,10 @@ def standalone(data,peer,arch):
         for path in changes:shutil.copy2(path,old/path.name)
         unchanged()
         applied=[]
+        start_after=was or action!='upgrade'
+        need(stable_state(svc)==initial,'服务状态已变化，请重新检查')
         try:
-            call('systemctl','stop',svc)
+            if initial!='inactive':call('systemctl','stop',svc)
             standalone_health(key,port,False)
             for path in changes:
                 unchanged()
@@ -1182,8 +1197,8 @@ def standalone(data,peer,arch):
                 files[path.name]=digest
                 applied.append(path)
             unchanged()
-            call('systemctl','start',svc)
-            standalone_health(key,newport,True)
+            if start_after:call('systemctl','start',svc)
+            standalone_health(key,newport,start_after)
             unchanged()
         except BaseException as error:
             try:
@@ -1199,7 +1214,7 @@ def standalone(data,peer,arch):
             except BaseException:
                 raise Failure('自动恢复受阻，请核对备份 '+str(saved)) from error
             raise Failure('更新未完成，已恢复原配置及启停状态') from error
-        result(True,str(saved))
+        result(start_after,str(saved))
 
 
 # The HTTPS reader has no SSH capability, mutation endpoint or request log.
@@ -1342,7 +1357,9 @@ def feed_reply(current):
             if not re.fullmatch('[a-f0-9]{64}',digest):continue
             try:times[digest]=int((Path('/run/yunzhan-feed')/digest).lstat().st_mtime)
             except OSError:pass
-    obj=dict(Revision=current['revision'] if current else '',Active=active,Times=times)
+    obj=dict(Revision=current['revision'] if current else '',Active=active,Times=times,
+             Domain=current['domain'] if current else '',Port=current['port'] if current else 0,
+             Count=len(current['devices']) if current else 0)
     print('YZ1|node|'+base64.b64encode(json.dumps(obj).encode()).decode(),flush=True)
 
 def feed_test(config):
@@ -1358,6 +1375,56 @@ def feed_test(config):
         except OSError:time.sleep(.25)
     raise Failure('HTTPS 自检失败，核对证书、端口和 systemd')
 
+def feed_remove(current):
+    # Keep a private rollback copy of each file in memory. An interrupted
+    # removal stays disabled; never revive old grants on a failed uninstall.
+    unit=FEED_UNIT.name
+    paths=(FEED_DIR/'app.py',FEED_DIR/'data',FEED_UNIT)
+    before={p:p.read_bytes() for p in paths}
+    call('systemctl','disable','--now',unit)
+    need(stable_state(unit) in ('inactive','failed'),'停止订阅服务失败')
+    need(feed_current(current['owner'])==current and all(p.read_bytes()==before[p] for p in paths),
+         '订阅已变化，服务已停止，请重新核对')
+    removed=[]
+    try:
+        for path in paths:
+            path.unlink()
+            removed.append(path)
+        FEED_DIR.rmdir()
+        call('systemctl','daemon-reload')
+    except BaseException as error:
+        try:
+            if not os.path.lexists(FEED_DIR):FEED_DIR.mkdir(mode=0o700)
+            need(feed_safe(FEED_DIR,True),'目录权限异常')
+            for path in reversed(removed):save(path,before[path])
+            call('systemctl','daemon-reload')
+            need(feed_current(current['owner'])==current,'恢复后状态不符')
+        except BaseException as failure:
+            raise Failure('订阅卸载中断，已停止服务。请手动核对订阅目录和服务单元') from failure
+        raise Failure('订阅已停止，原文件已恢复。核对远端状态后可重试卸载') from error
+    return feed_reply(None)
+
+def feed_change_devices(current,meta):
+    # Do not depend on public DNS or new certificates to invalidate a link.
+    # Stop before committing the new grants. Never roll back a revocation
+    # just because the reader cannot start with the existing certificate.
+    unit=FEED_UNIT.name
+    meta['serial']=current['serial']
+    need(feed_unit(meta)==FEED_UNIT.read_bytes(),'订阅服务已改变')
+    call('systemctl','stop',unit)
+    need(stable_state(unit) in ('inactive','failed'),'无法确认订阅服务已停止')
+    need(feed_current(current['owner'])==current,'授权已变化，请重新核对')
+    feed_write(FEED_DIR/'data',json.dumps(meta).encode())
+    if meta['devices']:
+        try:
+            call('systemctl','start',unit)
+            feed_test(meta)
+            need(stable_state(unit)=='active','订阅服务未运行')
+        except Exception:
+            call('systemctl','stop',unit)
+            need(stable_state(unit) in ('inactive','failed'),'新授权已保存，请立即核对服务状态')
+    return feed_reply(meta)
+
 def feed_manager(data):
     op=data['operation']
     owner=data['id']
@@ -1369,14 +1436,7 @@ def feed_manager(data):
     unit=FEED_UNIT.name
     if op=='remove':
         need(current,'尚未部署订阅服务')
-        call('systemctl','disable','--now',unit)
-        need(stable_state(unit) in ('inactive','failed'),'停止订阅服务失败')
-        FEED_UNIT.unlink()
-        (FEED_DIR/'app.py').unlink()
-        (FEED_DIR/'data').unlink()
-        FEED_DIR.rmdir()
-        call('systemctl','daemon-reload')
-        return feed_reply(None)
+        return feed_remove(current)
     domain,port,devices=data['domain'],data['port'],data['devices']
     need(type(port) is int and 1024<=port<=65535 and re.fullmatch('[a-f0-9]{32}',data['revision']) and
          data['revision']!=data['expected'],'订阅端口或版本无效')
@@ -1395,6 +1455,7 @@ def feed_manager(data):
         with socket.socket() as test:
             try:test.bind(('0.0.0.0',port))
             except OSError:raise Failure('订阅端口不可用')
+    if op=='devices':return feed_change_devices(current,meta)
     meta['serial']=feed_credentials(domain,data['host'])
     old=(FEED_DIR/'data').read_bytes() if current else None
     if not current:FEED_DIR.mkdir(mode=0o700)
@@ -1420,6 +1481,66 @@ def feed_manager(data):
             call('systemctl','daemon-reload')
         raise
     return feed_reply(meta)
+
+# Recover only a native deployment with a reproducible unit and firewall.
+# The existing password never enters normal progress messages or command arguments.
+def reclaim_paths():
+    for folder in (ROOT.parent,ROOT,UNIT.parent):
+        need(not folder.is_symlink() and folder.is_dir() and protected_core(folder.stat()),'服务目录权限异常，无法重新接管')
+    for path in [UNIT]+[ROOT/n for n in (*ASSETS,'owner.json')]:
+        st=path.lstat()
+        need(stat.S_ISREG(st.st_mode) and protected_core(st) and
+             (path.name=='sing-box' or st.st_nlink==1),'服务文件或权限异常，无法重新接管')
+        if path.name in ('owner.json','config.json'):
+            need(not st.st_mode & 0o077 and st.st_size<=65536,'配置或清单保护异常')
+    need(out('systemctl','show','--property=FragmentPath','--value',SERVICE)==str(UNIT)
+         and not out('systemctl','show','--property=DropInPaths','--value',SERVICE)
+         and out('systemctl','show','--property=NeedDaemonReload','--value',SERVICE)=='no',
+         '服务定义已覆盖或待重载，请先核对')
+
+def reclaim(peer):
+    need(KIND in ('hy2','anytls'),'该协议需恢复原档案')
+    reclaim_paths()
+    raw=(ROOT/'owner.json').read_bytes()
+    meta=json.loads(raw)
+    need(isinstance(meta.get('files'),dict),'缺少完整清单，请恢复原档案')
+    candidate=dict(act='check',id=meta['id'],port=meta['port'],proof=meta['check'])
+    valid(candidate)
+    need(own(candidate),'未找到原部署')
+    # 1.4 used ExecStartPost and did not enable IPAccounting.
+    unit=unit_text()
+    allowed={sha(unit.encode())}
+    if KIND=='hy2':
+        allowed.add('ba028171b1e265952ce5cac2cef14d48b6c3c3453689f8ec73453783d0123157')
+    need(meta['unit'] in allowed,'未知的服务模板，请使用原档案')
+    source=(ROOT/'peer').read_text().strip()
+    dynamic=source=='dynamic'
+    need(dynamic or ipaddress.IPv4Address(source).is_global,'来源记录无效')
+    tag=PREFIX+candidate['id'][:12]
+    need(any(meta['fw']==sha(fwtext(candidate['port'],mode,tag,dynamic).encode())
+             for mode in ('filter','isolated')),'防火墙模板不匹配')
+    cfg=json.loads((ROOT/'config.json').read_bytes())
+    inbound=cfg['inbounds'][0]
+    secret=inbound['users'][0]['password']
+    need(re.fullmatch('[a-f0-9]{64}',secret) and sha(secret.encode())==candidate['proof'],'节点密码与清单不匹配')
+    expected=server(dict(candidate,key=secret),source,(ROOT/'cert.pem').read_text(),inbound['tls']['key'][0])
+    if cfg!=expected:
+        rules=cfg.get('route',{}).get('rules',[])
+        if rules and rules[-1].get('ip_cidr')!=expected['route']['rules'][-1]['ip_cidr']:
+            raise Failure('本机地址保护规则不匹配，请核对服务器的 SSH 目标地址或网卡变化，保留原档案')
+        raise Failure('节点协议、证书、用户或来源与模板不匹配')
+    pin=certificate()
+    state=stable_state(SERVICE)
+    if state=='inactive':
+        status='stopped'
+    elif state!='active' or not healthy(candidate):
+        status='attention'
+    else:
+        status='ready' if dynamic or source==peer else 'source'
+    need(raw==(ROOT/'owner.json').read_bytes() and own(candidate) and state==stable_state(SERVICE),'核对期间服务发生变化，请重新扫描')
+    result=dict(Kind=KIND,Deployment=candidate['id'],Port=candidate['port'],Secret=secret,Pin=pin,
+                Access='dynamic' if dynamic else 'fixed',Status=status)
+    print('YZ1|node|'+base64.b64encode(json.dumps(result).encode()).decode(),flush=True)
 
 def main(data):
     valid(data)
@@ -1448,12 +1569,14 @@ def main(data):
         return
     lock=None
     lock_path=Path('/run/lock/yunzhan-hy2.lock')
-    if data['act']!='check' or lock_path.exists():
-        lock=lock_path.open('r' if data['act']=='check' else 'a')
+    readonly=data['act'] in ('check','reclaim')
+    if not readonly or lock_path.exists():
+        lock=lock_path.open('r' if readonly else 'a')
     try:
         if lock:
             try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:raise Failure('另一项管理操作仍在执行，请稍后重试')
+        if data['act']=='reclaim':return reclaim(peer)
         if data['act']=='feed':return feed_manager(data)
         if data['act']=='supervise':return standalone(data,peer,arch)
         manage(data,peer,target,arch,ram,free)
@@ -1511,6 +1634,11 @@ def manage(data,peer,target,arch,ram,free):
         if changed or not healthy(data):
             if changed:say('source','changed')
             reason='出口地址有变化。可用修复功能更新白名单' if changed else '节点异常。可用修复功能检查并重启'
+            if checking and data.get('newPort') and data.get('pin'):
+                need(certificate()==data['pin'],'证书变化，保留待确认变更')
+                say('check',reason)
+                say('attention',data['pin'])
+                return
             if snapshot or (data['act']=='check' and data.get('pending')==1 and not data.get('pin')):
                 say('check',reason);say('attention',certificate());return
             raise Failure(reason)
