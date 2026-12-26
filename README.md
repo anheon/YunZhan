@@ -2,7 +2,7 @@
 
 **在一个 Windows 窗口里管理自己的 Debian VPS，比较从本机到节点的网络表现，并导出 Mihomo 配置。**
 
-v3.3.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
+v3.4.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验证范围](docs/testing.md) · [正式版本](https://github.com/anheon/YunZhan/releases)
 
 ![云栈首页](docs/preview.png)
 
@@ -46,7 +46,8 @@ v3.3.0 · Windows x64 · 中文界面 · [使用说明](docs/guide.md) · [验�
 
 ### 手机与电脑使用相同的分流规则
 
-- **智能省流**是默认模式。未命中的网站直连，GitHub、常用 AI 服务和已知访问受限的网站走主出口。Steam 商店和社区走主出口，常用游戏下载域名直连。可在「网站例外管理」按域名调整。
+- **智能省流**是默认模式。未命中的请求交给「其他网站」，默认 DIRECT，可在客户端临时切换到主出口。GitHub、常用 AI 服务和已知访问受限的网站走主出口。Steam 商店和社区走主出口，常用游戏下载域名直连。可在「网站例外管理」按域名调整。
+- **海外购物与云管理**。常用亚马逊海外站、AWS 控制台及 Lightsail、Oracle Cloud 登录入口和 Cloudflare 控制台使用主出口。亚马逊中国和 AWS 中国站直连，不对所有 S3 或 Cloudflare 托管站点应用代理。
 - **HF 模型下载**默认选 DIRECT。镜像入口 hf-mirror.com 保持直连，需要时在客户端把「HF模型下载」切到主出口，下载完成后切回 DIRECT。该组匹配 hf.co 和子域名，覆盖常见 Xet 文件服务器。云栈不修改 HF_ENDPOINT，也不会拦截绕过代理客户端的程序。
 - **导出**时可选电脑或手机 YAML。手机在 FlClash 中添加本地文件。HTTPS 订阅使用相同的手机配置。文件与链接都含凭据，请勿分享。单节点分享链接仅传递连接参数。
 - **更新本机节点**保留已有策略、DNS 和规则。「更新完整配置」应用当前模板并备份旧文件。首次将整机订阅导入 Clash Verge Rev，后续重新载入原订阅即可。已有本地文件不会在升级时自动重写。

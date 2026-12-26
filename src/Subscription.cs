@@ -38,7 +38,7 @@ public static partial class Engine {
     }
     // A full refresh may be linked to a Verge group extension installed outside
     // the profile. Only reuse a recognised HF pair. Never edit the extensions.
-    internal static bool ExternalHf(string file,string main){
+    internal static bool ExternalHf(string file,string main,bool addingOther=false){
         var dir=Path.GetDirectoryName(file);
         var index=Path.Combine(Path.GetDirectoryName(dir),"profiles.yaml");
         if(!File.Exists(index))return false;
@@ -55,6 +55,8 @@ public static partial class Engine {
             return File.Exists(path)?File.ReadAllText(path):"";
         };
         var groups=read("groups");var rules=read("rules");
+        Check(!(groups+rules).Contains(OtherGroup)||!addingOther,
+              "Clash 扩展已定义其他网站组，请先核对扩展，未覆盖原文件。");
         if(!(groups+rules).Contains(HfGroup))return false;
         Check(Regex.IsMatch(groups,@"(?m)^ *- name: "+HfGroup+@"\s+type: select\s+proxies:\s+- DIRECT\s+- "+Regex.Escape(main)+@"\r?$")&&
               rules.Contains("DOMAIN-SUFFIX,hf.co,"+HfGroup)&&rules.Contains("DOMAIN-SUFFIX,hf-mirror.com,DIRECT"),
@@ -78,11 +80,11 @@ public static partial class Engine {
                 !Regex.IsMatch(head+tail,@"(?m)^(?:proxies|proxy-groups):")&&
                 !Regex.IsMatch(old,@"(?m)^(?!proxies:|proxy-groups:)[a-zA-Z]"),"订阅结构已改变，请先核对原文件。");
             group=names[0].Groups[1].Value;
-            Check(group!=HfGroup,"原主出口与下载组重名，未覆盖。");
+            Check(group!=HfGroup&&group!=OtherGroup,"原主出口与内置策略组重名，未覆盖。");
             groups=old.Substring(names[0].Index);
         }
         bool full=previous==null||replace;
-        bool external=linkedFile!=null&&ExternalHf(linkedFile,group);
+        bool external=linkedFile!=null&&ExternalHf(linkedFile,group,full?HasOther(m):groups.Contains("name: "+OtherGroup));
         if(full){
             Check(!external||m.RouteMode==0&&!m.DisableHf,"现有 Clash 扩展控制 HF 下载。请保留智能省流和下载组，或先在 Clash 中移除该扩展。");
             head=tag+prefix+"\n"+Header(7890).Replace("\r\n","\n").Replace("proxies:\n","")+Preferences;
@@ -114,6 +116,9 @@ public static partial class Engine {
             groups=rest.Insert(slot.Index,String.Join(", ",aliases));
         }
         Check(!external||!groups.Contains("name: "+HfGroup),"订阅与扩展中的 HF 下载组重复，请使用更新完整配置。");
+        int otherCount=Regex.Matches(groups,@"(?m)^  - name: "+OtherGroup+"$").Count;
+        Check(otherCount<=1&&(!tail.Contains("MATCH,"+OtherGroup+"\n")||otherCount==1),
+            "其他网站组重复或缺失，已保留原文件。");
         var result=buf.Append(groups+EndNodes+tail).ToString();
         Check(Regex.Matches(result,@"(?m)^rules:\s*$").Count==1&&Regex.IsMatch(tail,@"(?m)^ *- MATCH,[^\n]+$")&&
               Regex.Matches(groups,@"(?m)^  - name: "+HfGroup+"$").Count<=1&&

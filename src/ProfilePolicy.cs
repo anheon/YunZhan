@@ -58,7 +58,8 @@ public static partial class Engine {
                     int.TryParse(parts[1],out bits)&&bits>=0&&bits<=(v6?128:32),"无效的 IP 网段。");
             }
             if(fields[i]==HfGroup)Check(fields[0]=="DOMAIN-SUFFIX"&&fields[1]=="hf.co","HF 下载组仅支持 hf.co 后缀规则。");
-            if(fields[i]!="DIRECT"&&fields[i]!="REJECT"&&fields[i]!=HfGroup){
+            if(fields[i]==OtherGroup)Check(fields[0]=="MATCH","其他网站组只能用于末尾的 MATCH 规则。");
+            if(fields[i]!="DIRECT"&&fields[i]!="REJECT"&&fields[i]!=HfGroup&&fields[i]!=OtherGroup){
                 Check(target==null||target==fields[i],"请使用只有一个代理出口的模板。");
                 target=fields[i];fields[i]="海外";
             }
@@ -69,7 +70,13 @@ public static partial class Engine {
         Check(result.Length<=65536,"规则段超过 64 KB。");
         return result;
     }
-    internal const string HfGroup="HF模型下载";
+    internal const string HfGroup="HF模型下载", OtherGroup="其他网站";
+    static bool HasOther(Machine m){
+        return m.RouteMode==0||m.RouteMode==2&&m.RuleTemplate.EndsWith("  - MATCH,"+OtherGroup+"\n",StringComparison.Ordinal);
+    }
+    static string ManualGroup(string name,string main){
+        return "  - name: "+name+"\n    type: select\n    proxies: [DIRECT, "+main+"]\n";
+    }
     internal static List<string> Domains(string text){
         Check(text!=null&&text.Length<=8192,"每列网站例外最多 8192 个字符。");
         var domains=text.ToLowerInvariant().Split(new[]{'\r','\n',' ','\t',',','，'},StringSplitOptions.RemoveEmptyEntries)
@@ -96,13 +103,20 @@ public static partial class Engine {
         return "proxy-groups:\n  - name: "+name+"\n    type: "+kind+"\n    proxies: ["+
             String.Join(", ",aliases)+"]\n"+(mode==0?"":"    url: https://www.gstatic.com/generate_204\n    interval: 300\n    lazy: false\n"+
             (mode==2?"    tolerance: 50\n":""))+
-            (HasHf(m)&&!external?"  - name: "+HfGroup+"\n    type: select\n    proxies: [DIRECT, "+name+"]\n":"");
+            (HasHf(m)&&!external?ManualGroup(HfGroup,name):"")+
+            (HasOther(m)?ManualGroup(OtherGroup,name):"");
     }
     const string ProxyDomains="gitlab.com gitlab.io github.com githubusercontent.com githubassets.com github.io githubcopilot.com ghcr.io "+
         "huggingface.co hf.space openai.com chatgpt.com oaistatic.com oaiusercontent.com anthropic.com claude.ai claude.com claudeusercontent.com "+
         "perplexity.ai pplx.ai copilot.microsoft.com gemini.google.com store.steampowered.com steamcommunity.com "+
         "docker.io docker.com dockerusercontent.com";
-    const string DirectDomains="bing.com bing.net bingapis.com bingusercontent.com bingstatic.com msn.com microsoft.com microsoftonline.com "+
+    // Explicit storefronts and console hosts. Do not proxy all S3, OCI storage or Cloudflare customer traffic.
+    const string Storefronts="amazon.com amazon.ca amazon.com.mx amazon.com.br amazon.co.uk amazon.de amazon.fr amazon.it amazon.es "+
+        "amazon.nl amazon.se amazon.pl amazon.com.be amazon.ie amazon.co.jp amazon.in amazon.sg amazon.com.au "+
+        "amazon.ae amazon.sa amazon.eg amazon.com.tr amazon.co.za media-amazon.com ssl-images-amazon.com";
+    const string CloudConsoles="aws.amazon.com console.aws signin.aws awsapps.com awsstatic.com "+
+        "cloud.oracle.com login.oracle.com identity.oraclecloud.com auth.oraclecloud.com dash.cloudflare.com";
+    const string DirectDomains="amazon.cn amazon.com.cn amazonaws.cn bing.com bing.net bingapis.com bingusercontent.com bingstatic.com msn.com microsoft.com microsoftonline.com "+
         "microsoftonline-p.com microsoft365.com office.com office.net office365.com outlook.com live.com live.net windows.com windowsupdate.com "+
         "microsoftedge.com onedrive.com 1drv.com 1drv.ms sharepoint.com sharepointonline.com msauth.net msauthimages.net "+
         "msftauth.net msftauthimages.net msftconnecttest.com msftncsi.com xbox.com xboxlive.com skype.com bilibili.com biliapi.net biliapi.com "+
@@ -120,11 +134,11 @@ public static partial class Engine {
         if(m.RouteMode==2)return b.Append(m.RuleTemplate).ToString();
         if(m.RouteMode==1)return b.Append("  - MATCH,海外\n").ToString();
         b.Append("  - DOMAIN-SUFFIX,hf-mirror.com,DIRECT\n  - DOMAIN-SUFFIX,hf.co,"+(HasHf(m)?HfGroup:"DIRECT")+"\n");
-        foreach(var domain in ProxyDomains.Split(' '))b.Append("  - DOMAIN-SUFFIX,"+domain+",海外\n");
+        foreach(var domain in (Storefronts+" "+CloudConsoles+" "+ProxyDomains).Split(' '))b.Append("  - DOMAIN-SUFFIX,"+domain+",海外\n");
         foreach(var domain in DirectDomains.Split(' '))b.Append("  - DOMAIN-SUFFIX,"+domain+",DIRECT\n");
         b.Append("  - GEOSITE,google-cn,DIRECT\n  - GEOSITE,apple-cn,DIRECT\n");
         foreach(var site in ProxySites.Split(','))b.Append("  - GEOSITE,"+site+",海外\n");
-        return b.Append("  - GEOSITE,CN,DIRECT\n  - GEOSITE,gfw,海外\n  - GEOIP,CN,DIRECT,no-resolve\n  - MATCH,DIRECT\n").ToString();
+        return b.Append("  - GEOSITE,CN,DIRECT\n  - GEOSITE,gfw,海外\n  - GEOIP,CN,DIRECT,no-resolve\n  - MATCH,"+OtherGroup+"\n").ToString();
     }
     static string PolicyTail(Machine m,string main="海外"){
         var rules=Routing(m);
@@ -132,7 +146,7 @@ public static partial class Engine {
         if(!m.DisableDns){
             const string local="['https://223.5.5.5/dns-query#DIRECT', 'https://doh.pub/dns-query#DIRECT']";
             string abroad="['https://1.1.1.1/dns-query#"+main+"', 'https://8.8.8.8/dns-query#"+main+"']";
-            bool direct=m.RouteMode==0||m.RouteMode==2&&m.RuleTemplate.EndsWith("MATCH,DIRECT\n",StringComparison.Ordinal);
+            bool direct=HasOther(m)||m.RouteMode==2&&m.RuleTemplate.EndsWith("MATCH,DIRECT\n",StringComparison.Ordinal);
             b.Append(@"dns:
   enable: true
   ipv6: false
@@ -228,8 +242,8 @@ public partial class Shell {
             bool smart=route.SelectedIndex==0;
             hf.Visibility=smart?Visibility.Visible:Visibility.Collapsed;
             custom.Visibility=route.SelectedIndex==2?Visibility.Visible:Visibility.Collapsed;
-            intro.Text=smart?"未命中规则的网站直连。HF 镜像和文件默认直连。启用下载组后可在客户端切换文件出口。":
-                route.SelectedIndex==1?"除内网和网站例外外，其余流量均使用代理，包括模型下载。":"保留模板的最终规则，支持一个主出口和 HF模型下载 组。";
+            intro.Text=smart?"「其他网站」默认直连，可在客户端切换到主出口。国内网站和 HF 下载独立分流。":
+                route.SelectedIndex==1?"除内网和网站例外外，其余流量均使用代理，包括模型下载。":"保留模板的最终规则，支持主出口、HF模型下载和其他网站组。";
         };
         explain();route.SelectionChanged+=delegate{explain();};
         Func<Machine> draft=()=>{
