@@ -904,10 +904,28 @@ public class Test {
     var cl=new JavaScriptSerializer().Deserialize<Machine>("{\"RouteMode\":0,\"SelectionMode\":1}");
     Req(!cl.DisableDns&&!cl.DisableHf&&cl.DirectSites==""&&cl.ProxySites=="");
     Req(mobile.Contains("proxies: [DIRECT, 海外]")&&mobile.Contains("hf-mirror.com,DIRECT")&&
-        mobile.Contains("hf.co,HF模型下载")&&mobile.EndsWith("MATCH,DIRECT\n")&&mobile.Contains("GEOSITE,gfw,海外"));
+        mobile.Contains("hf.co,HF模型下载")&&mobile.EndsWith("MATCH,其他网站\n")&&mobile.Contains("GEOSITE,gfw,海外"));
     Req(mobile.IndexOf("pypi.org,DIRECT")<mobile.IndexOf("GEOSITE,gfw,海外")&&mobile.Contains("steamcontent.com,DIRECT")&&
         mobile.Contains("store.steampowered.com,海外")&&mobile.Contains("copilot.microsoft.com,海外")&&
         mobile.IndexOf("copilot.microsoft.com,海外")<mobile.IndexOf("SUFFIX,microsoft.com,DIRECT"));
+    Req(mobile.Contains("  - name: 其他网站\n    type: select\n    proxies: [DIRECT, 海外]\n")&&
+        mobile.Contains("  - name: HF模型下载\n    type: select\n    proxies: [DIRECT, 海外]\n"));
+    foreach(var site in new[]{"amazon.com","amazon.co.jp","aws.amazon.com","cloud.oracle.com","dash.cloudflare.com"}){
+        int index=mobile.IndexOf("DOMAIN-SUFFIX,"+site+",海外");
+        Req(index>=0&&index<mobile.IndexOf("GEOSITE,CN,DIRECT")&&mobile.Contains("'+."+site+"': ['https://1.1.1.1/dns-query#海外'"));
+    }
+    Req(mobile.Contains("amazon.cn,DIRECT")&&mobile.Contains("amazonaws.cn,DIRECT")&&
+        !mobile.Contains("DOMAIN-SUFFIX,amazonaws.com,")&&!mobile.Contains("DOMAIN-SUFFIX,cloudflare.com,")&&
+        !mobile.Contains("DOMAIN-SUFFIX,oraclecloud.com,"));
+    var imported=m.DeepCopy();
+    imported.RouteMode=2;imported.RuleTemplate=Engine.ReadRules(mobile);
+    var again=Engine.ClientProfile(Engine.SubscriptionNodes(imported),imported,true);
+    Req(again.EndsWith("MATCH,其他网站\n")&&again.Contains("name: 其他网站")&&again.Contains("name: HF模型下载"));
+    MustFail(()=>Engine.ReadRules("rules:\n  - DOMAIN,example.org,其他网站\n  - MATCH,海外"));
+    var exception=m.DeepCopy();exception.DirectSites="amazon.com";
+    var manual=Engine.ClientProfile(Engine.SubscriptionNodes(exception),exception,true);
+    Req(manual.IndexOf("amazon.com,DIRECT")<manual.IndexOf("amazon.com,海外")&&
+        manual.Contains("'+.amazon.com': ['https://223.5.5.5/dns-query#DIRECT'"));
     var desktop=Engine.ClientProfile(Engine.SubscriptionNodes(m),m,false);
     Req(desktop.Substring(desktop.IndexOf("proxy-groups:"))==mobile.Substring(mobile.IndexOf("proxy-groups:")));
     var edit=m.DeepCopy();
@@ -926,15 +944,22 @@ public class Test {
     var stripped=Engine.ClientProfile(Engine.SubscriptionNodes(edit),edit,true);
     Req(!stripped.Contains("dns:")&&!stripped.Contains("HF模型下载")&&stripped.Contains("hf.co,DIRECT"));
     File.WriteAllText(Path.Combine(root,"nofeatures.yaml"),stripped);
-    var legacy=Engine.LocalProfile(edit,null).Replace("MATCH,DIRECT","MATCH,海外").Replace("海外","示例出口");
+    const string otherBlock="  - name: 其他网站\n    type: select\n    proxies: [DIRECT, 海外]\n";
+    var old=Engine.LocalProfile(edit,null).Replace(otherBlock,"").Replace("MATCH,其他网站","MATCH,DIRECT");
+    Req(!old.Contains("其他网站")&&Engine.LocalProfile(m,old)==old);
+    var legacy=old.Replace("MATCH,DIRECT","MATCH,海外").Replace("海外","示例出口");
     var preserved=Engine.LocalProfile(m,legacy);
     Req(preserved==legacy&&!preserved.Contains("HF模型下载"));
     var full=Engine.LocalProfile(m,legacy,true);
-    Req(full.Contains("proxies: [DIRECT, 示例出口]")&&full.Contains("dns-query#示例出口")&&full.EndsWith("MATCH,DIRECT\n")&&
+    Req(full.Contains("proxies: [DIRECT, 示例出口]")&&full.Contains("dns-query#示例出口")&&full.EndsWith("MATCH,其他网站\n")&&
         Engine.LocalProfile(m,full)==full&&Engine.LocalProfile(m,full,true)==full);
+    Req(!Engine.LocalProfile(m,full).Contains("DIRECT, 海外"));
+    MustFail(()=>Engine.LocalProfile(m,original.Replace(otherBlock,"")));
+    MustFail(()=>Engine.LocalProfile(m,original.Replace(otherBlock,otherBlock+otherBlock)));
     File.WriteAllText(Path.Combine(root,"local.yaml"),full);
+    File.WriteAllText(Path.Combine(root,"roundtrip.yaml"),again);
     MustFail(()=>Engine.LocalProfile(m,original.Replace("    proxies: [DIRECT, 海外]","    proxies: [DIRECT, 海外]\n  - name: HF模型下载")));
-    MustFail(()=>Engine.LocalProfile(m,original.Replace("MATCH,DIRECT","bad")));
+    MustFail(()=>Engine.LocalProfile(m,original.Replace("MATCH,其他网站","bad")));
     var folder=Path.Combine(root,"verge-"+Guid.NewGuid().ToString("N"));
     var file=Path.Combine(folder,"profiles","Ldemo.yaml");
     Directory.CreateDirectory(Path.GetDirectoryName(file));
@@ -946,7 +971,10 @@ public class Test {
     Req(!external.Contains("HF模型下载")&&external.Contains("hf.co,DIRECT")&&external.Contains("name: 示例出口"));
     Req(Engine.LocalProfile(m,external,false,file)==external);
     MustFail(()=>Engine.LocalProfile(edit,legacy,true,file));
+    Req(external.Contains("name: 其他网站")&&external.Contains("proxies: [DIRECT, 示例出口]"));
     File.WriteAllText(Path.Combine(root,"external.yaml"),external);
+    File.AppendAllText(Path.Combine(folder,"profiles","Gtest.yaml"),"- name: 其他网站\n");
+    MustFail(()=>Engine.LocalProfile(m,legacy,true,file));
     Console.WriteLine("Direct-first, exception ordering, migration, DNS, HF switch and Verge extensions OK");
  }
  static void TestSubscription(){
@@ -967,11 +995,11 @@ public class Test {
     Req(Engine.LocalProfile(policy,original).Contains("type: select"));
     policy.RouteMode=1;
     var global=Engine.ClientProfile(Engine.SubscriptionNodes(policy),policy,true);
-    Req(global.Contains("type: fallback")&&global.Contains("MATCH,海外")&&!global.Contains("GEOSITE,CN"));
+    Req(global.Contains("type: fallback")&&global.Contains("MATCH,海外")&&!global.Contains("其他网站")&&!global.Contains("GEOSITE,CN"));
     policy.RouteMode=2;policy.SelectionMode=2;
     policy.RuleTemplate=Engine.ReadRules("proxies:\n  - password: ignored\nrules:\n  - DOMAIN,example.org,出口\n  - MATCH,DIRECT");
     var custom=Engine.ClientProfile(Engine.SubscriptionNodes(policy),policy,true);
-    Req(custom.Contains("type: url-test")&&custom.Contains("example.org,海外")&&!custom.Contains("ignored"));
+    Req(custom.Contains("type: url-test")&&custom.Contains("example.org,海外")&&!custom.Contains("其他网站")&&!custom.Contains("ignored"));
     MustFail(()=>Engine.ReadRules("rules:\n  - MATCH,one\n  - MATCH,two"));
     MustFail(()=>Engine.ReadRules("rules:\n  - DOMAIN,x,one\n  - MATCH,two"));
     MustFail(()=>Engine.ReadRules("rules:\n  - IP-CIDR,1.1.1.1/90,DIRECT\n  - MATCH,one"));
@@ -1225,7 +1253,7 @@ public class Test {
    Engine.Save(home,l);Req(Engine.Read(home).Count==1);
    File.WriteAllText(Path.Combine(root,"dummy.yaml"),Engine.Profile(m,false,7890));
    var full=Engine.Profile(m,false,7890);
-   Req(full.Contains("https://223.5.5.5/dns-query#DIRECT")&&full.Contains("'system'")&&full.Contains("GEOSITE,CN,DIRECT")&&full.Contains("MATCH,DIRECT"));
+   Req(full.Contains("https://223.5.5.5/dns-query#DIRECT")&&full.Contains("'system'")&&full.Contains("GEOSITE,CN,DIRECT")&&full.Contains("MATCH,其他网站"));
    File.WriteAllText(Path.Combine(root,"dummy-run.py"),Engine.Payload(m,"check"));
    File.WriteAllText(Path.Combine(root,"dummy-test.yaml"),Engine.Profile(m,true,42989));
    TestData(m);
