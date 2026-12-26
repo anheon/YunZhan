@@ -13,11 +13,14 @@ namespace YunZhan {
 public sealed class BindingRecord {
     public string Source="",Seal="",Backup="",BackupSeal="";
     public ClientNode Node;
-    public bool Running,Dynamic;
+    public bool Running,Dynamic,Failed,Unverified;
+    internal BindingRecord Copy(){return (BindingRecord)MemberwiseClone();}
+    internal string Status {get{return Unverified?"需重新检查":Failed?"运行失败":Running?"上次核对运行中":"上次核对已停止";}}
     internal void Validate(){
         Engine.Check(Node!=null&&((Source=="jp-hy2"&&Node.Kind=="hy2"&&!String.IsNullOrEmpty(Node.Pin))||
             (Source=="jp-ss-download"&&Node.Kind=="ss"))&&Regex.IsMatch(Seal??"",@"\A[0-9a-f]{64}\z")&&
             (Backup==""&&BackupSeal==""||Regex.IsMatch(BackupSeal??"",@"\A[0-9a-f]{64}\z")&&Regex.IsMatch(Backup??"",@"\A/root/yz-"+Source+@"-[a-z0-9_]{8}\z")),"监管记录不匹配，请核对原档案。");
+        Engine.Check(!Running||!Failed&&!Unverified,"服务状态不一致。");
         Node.Validate();
     }
 }
@@ -27,6 +30,25 @@ public partial class Machine {
     internal string AdminSource,AdminOperation;
     internal int AdminPort;
     internal bool AdminRotate;
+    internal void MarkRestored(){
+        foreach(var part in Instances(false))if(part.HasProfile)part.State="需检查";
+        foreach(var b in Bindings){b.Running=b.Failed=false;b.Unverified=true;}
+    }
+    IEnumerable<int> ReservedPorts(string source){
+        yield return Ssh;
+        if(Feed!=null)yield return Feed.Port;
+        if(NextFeed!=null)yield return NextFeed.Port;
+        foreach(var n in Instances(false)){
+            if(n.InUse)yield return n.Port;
+            if(n.NextPort!=0)yield return n.NextPort;
+        }
+        foreach(var i in Imports)yield return i.Port;
+        foreach(var b in Bindings)if(b.Source!=source)yield return b.Node.Port;
+    }
+    internal void CheckBoundPort(string source,int port){
+        Engine.Check(port>=1024&&port<=65535&&!ReservedPorts(source).Contains(port),
+            "目标端口与 SSH、订阅或其他节点冲突，请核对已停止和待确认节点。");
+    }
     internal void ValidateModes(){
         Engine.Check(Bindings!=null&&Bindings.Count<=2&&Bindings.All(x=>x!=null)&&
             Bindings.Select(x=>x.Source).Distinct().Count()==Bindings.Count,"监管记录异常。");
@@ -43,7 +65,9 @@ public partial class Machine {
             new[]{"adopt","check","start","stop","restart","configure","restore","upgrade","remove"}.Contains(AdminOperation)&&
             (AdminOperation=="adopt")== (prior==null),"请先核对服务监管状态。");
         if(prior!=null)prior.Validate();
+        if(AdminOperation=="configure")CheckBoundPort(AdminSource,AdminPort);
         return new JavaScriptSerializer().Serialize(new {act="supervise",kind="hy2",source=AdminSource,
+            reservedPorts=AdminOperation=="restore"?ReservedPorts(AdminSource).Distinct().ToArray():new int[0],
             operation=AdminOperation,backup=prior==null?"":prior.Backup,backupSeal=prior==null?"":prior.BackupSeal,seal=prior==null?"":prior.Seal,newPort=AdminPort,rotate=AdminRotate?1:0,
             access=RequestedDynamic==true?"dynamic":"fixed"});
     }
@@ -124,7 +148,7 @@ public partial class Shell {
     void BoundRows(Machine m){
         foreach(var b in m.Bindings){
             var n=b.Node.AsClient(m);
-            Add(Card(Split(Heading(n.Label+"   ·   完全监管",n.Net+" "+n.Port+"   "+(b.Running?"上次核对运行中":"上次核对已停止")),
+            Add(Card(Split(Heading(n.Label+"   ·   完全监管",n.Net+" "+n.Port+"   "+b.Status),
                 Actions(b.Running?Lite("测速",()=>Bench(m,n)):null,Btn("管理",()=>BoundPage(m,b)))),White,14),8);
         }
     }
@@ -158,6 +182,7 @@ public partial class Shell {
         var wide=Option("动态 IP · 放行任意 IPv4 来源",b.Dynamic);
         Add(Card(V(Labeled("监听端口",port),Pad(wide,0,8),Pad(rotate,0,8),Pad(Actions(Btn("应用并重启",()=>{
             int p;Engine.Check(int.TryParse(port.Text,out p)&&p>=1024&&p<=65535&&p!=m.Ssh&&(m.Feed==null||p!=m.Feed.Port)&&(m.NextFeed==null||p!=m.NextFeed.Port),"请核对端口。");
+            m.CheckBoundPort(source,p);
             Standalone(m,source,"configure",p,wide.IsChecked==true,rotate.IsChecked==true);
         }),Lite("更新内核",()=>Standalone(m,source,"upgrade"))),0,12))),14);
         if(b.Backup!="")Add(Split(T("最近的服务器备份  "+b.Backup,13,Muted),Lite("恢复备份",()=>Standalone(m,source,"restore"))),10);
@@ -183,13 +208,20 @@ public partial class Shell {
             action=="restore"?"将从已校验的上一次服务器备份恢复程序、密码、端口和来源策略，并重启。当前配置会另行备份。":
             action=="remove"?"将停止并卸载此服务，移除配置和专属规则。旧订阅失效，服务器保留受保护备份。":
             action=="configure"?"端口 "+port+"，"+Mode(wide)+(rotate?"，重置密码":"，保留密码")+"。将启动或重启此服务，请核对云防火墙。":
-            action=="upgrade"?"仅升级到已固定校验值的版本，必要时重启。":"只操作所选服务。";
+            action=="upgrade"?"仅升级到已固定校验值的版本。运行中的服务会重启，已停止的服务保持停止。":"只操作所选服务。";
         if(action!="check"&&!Ask(title,m.Name+"   "+m.Host+"\n"+source+"\n\n"+warning))return;
         Busy(true);ReleaseMonitor();
         try{
             var copy=m.DeepCopy();copy.AdminOperation=action;copy.AdminSource=source;
             copy.AdminPort=port;copy.RequestedDynamic=wide;copy.AdminRotate=rotate;
             if(action!="check")Engine.Snapshot(nodes);
+            if(action!="adopt"&&action!="check"){
+                // A lost reply must not leave credentials marked usable.
+                var prior=m.Bindings.Single(x=>x.Source==source);
+                bool run=prior.Running,verified=prior.Unverified;
+                prior.Running=false;prior.Unverified=true;
+                try{Persist();}catch{prior.Running=run;prior.Unverified=verified;throw;}
+            }
             string payload=null;
             await Task.Run(()=>{using(var session=new Engine.Batch())session.Run(copy,"supervise",x=>payload=x,()=>{});});
             var record=copy.ApplyBinding(payload);
@@ -199,7 +231,17 @@ public partial class Shell {
             history.Log(copy.Id,source+" · "+title);
             if(action!="check")AutoProfile(copy);
             Hub(copy);subtitle.Text=title+"完成。"+(record.Backup!=""?"备份  "+record.Backup:"");
-        }catch(Exception ex){Error(ex);}
+        }catch(Exception ex){
+            if(nodes.Contains(m)&&action!="adopt"){
+                var prior=m.Bindings.SingleOrDefault(x=>x.Source==source);
+                if(prior!=null){
+                    prior.Running=false;prior.Unverified=true;
+                    try{Persist();}catch(Exception storage){Error(storage);}
+                    Hub(m);
+                }
+            }
+            Error(ex);
+        }
         finally{Busy(false);}
     }
 }

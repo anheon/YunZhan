@@ -239,7 +239,7 @@ public partial class Shell:Window {
        Pad(identity.View,0,18),
        Pad(aws,0,15),Pad(T("默认使用 root 登录。Lightsail 请使用实例对应的 SSH 私钥。",13,Muted),0,9));
     var group=Field(m.Group,40);var memo=Field(m.Memo,160);var limit=Field(m.LimitGB.ToString(),7);
-    var optional=V(Pad(Cols(new[]{1d,1},Pad(Labeled("分组",group),0,0,9),Labeled("每月流量提醒 GB · 0 关闭",limit)),0,12),Pad(Labeled("备注",memo),0,12));
+    var optional=V(Pad(Cols(new[]{1d,1},Pad(Labeled("分组",group),0,0,9),Labeled("月额度 GB · 90% 提醒，0 关闭",limit)),0,12),Pad(Labeled("备注",memo),0,12));
     form.Children.Add(Pad(new Expander{Header="高级设置 · 分组、备注与流量提醒",Foreground=B(Ink),Content=optional},0,16));
     Add(Card(form,White,26));
     var submit=Btn(existing==null?"检查并保存":"保存档案",async ()=>{

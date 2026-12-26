@@ -67,7 +67,7 @@ public partial class Shell {
                 if(index==0){try{node=ClientNode.ParseLink(link.Password,m.Host);}finally{link.Clear();}}
                 else{
                     if(!Ask("确认只读导入",m.Name+"  ·  "+protocol.Text+"\n"+importSources[index]+"\n\n仅在你有权管理的服务器上继续。将通过 SSH 读取所选节点连接信息及公开证书指纹。预览后由你决定是否保存。"))return;
-                    var copy=m.Copy();copy.ParentKey=m.InlineKey;copy.Kind=new[]{"hy2","anytls","vless"}[protocol.SelectedIndex];copy.Owner=m.Id;
+                    var copy=m.ImportTarget(new[]{"hy2","anytls","vless"}[protocol.SelectedIndex]);
                     copy.ImportSource=importKeys[index];copy.ImportAccount=account.Text.Trim();
                     string encoded=null;
                     Busy(true);

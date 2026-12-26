@@ -1,6 +1,6 @@
 # 第三方组件与外部服务
 
-云栈 v3.5.0 整体采用 AGPL-3.0-only。旧版代码声明见 [NOTICE.txt](NOTICE.txt)。下列组件遵循各自的许可条款。安装版与便携版不附带代理内核、GeoIP / GeoSite 数据或云服务凭据。
+云栈 v3.5.1 整体采用 AGPL-3.0-only。旧版代码声明见 [NOTICE.txt](NOTICE.txt)。下列组件遵循各自的许可条款。安装版与便携版不附带代理内核、GeoIP / GeoSite 数据或云服务凭据。
 
 Windows 安装程序由 [NSIS 3.13](https://nsis.sourceforge.io/Download) 生成，使用 zlib 压缩。NSIS 安装运行时及 zlib 压缩模块由 NSIS 贡献者提供，遵循 zlib/libpng 许可。
 

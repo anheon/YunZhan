@@ -74,7 +74,7 @@ public partial class Shell {
         Engine.Snapshot(nodes);
         var updated=root.DeepCopy();
         var item=updated.Instances(false).Single(x=>x.Id==n.Id);
-        item.Password=Engine.RandomHex();item.DeploymentId="";item.Pin=item.PublicKey=item.Speed=item.Note="";item.State="待检查";
+        item.Password=Engine.RandomHex();item.DeploymentId=item.ClientSni="";item.FinishRevision(false);item.Pin=item.PublicKey=item.Speed=item.Note="";item.State="待检查";
         item.Missing=item.Eligible=item.Pending=item.DynamicIp=item.Legacy=false;
         var next=nodes.Select(x=>x==root?updated:x).ToList();
         Engine.Save(Engine.StorePath,next);
@@ -165,6 +165,7 @@ public partial class Shell {
         var logs=V();var failed=new List<Machine>();
         Add(bar);Add(logs,12);Busy(true);
         var batch=new Engine.Batch();
+        bool committed=false;
         try{
             if(op!="check")Engine.Snapshot(nodes);
             if(port!=0){
@@ -198,6 +199,7 @@ public partial class Shell {
                     failed.Add(n);n.State="需检查";n.Missing=false;n.Eligible=false;
                 }
                 Persist();
+                if(op!="install"&&op!="check"&&!failed.Contains(n))committed=true;
                 history.Log(root.Id,n.Label+" · "+(op=="install"?"预检":verbs[op])+" · "+n.State);
                 if(op!="install"||failed.Contains(n))bar.Value++;
             }
@@ -216,15 +218,16 @@ public partial class Shell {
                         failed.Add(n);n.State="需检查";n.Eligible=false;
                         AppendNote(n,ex.Message);status.Text=n.Label+"   "+n.Note;
                     }
-                    Persist();history.Log(root.Id,n.Label+" · 部署 · "+n.State);bar.Value++;
+                    Persist();if(!failed.Contains(n))committed=true;
+                    history.Log(root.Id,n.Label+" · 部署 · "+n.State);bar.Value++;
                 }
             }
+            if(committed&&failed.Count==0)AutoProfile(root);
             if(failed.Count>0)Add(Tip("未完成 "+failed.Count+" 项。其他协议保持各自的结果。回执不明时请先检查，确认后再部署。"),12);
         }catch(OperationCanceledException){Add(Tip("已取消连接，已停止后续操作。"),12);}
         catch(Exception ex){Add(Tip("已暂停后续操作。"+ex.Message+" 请先备份现有档案。"),12);}
         finally{
             EndRead();batch.Dispose();
-            if(op!="check"&&failed.Count==0)AutoProfile(root);
             Busy(false);
             Add(Actions(Btn("返回管理",()=>Hub(root)),failed.Count>0?Lite("复查失败项",()=>RunGroup(root,failed,"check")):null,
                 root.Instances().Any(n=>n.Ready)?Lite("立即测速",()=>Bench(root)):null,

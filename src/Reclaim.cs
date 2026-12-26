@@ -39,6 +39,7 @@ public static partial class Engine {
         if(manual!=null){
             Check(manual.Secret==r.Secret&&manual.Pin==r.Pin&&manual.Obfs=="","已有同端口导入节点的凭据不一致，请先在高级设置中核对。");
             if(copy.ExcludedClients.Remove(manual.Id)&&!copy.ExcludedClients.Contains(n.Id))copy.ExcludedClients.Add(n.Id);
+            n.ClientSni=manual.Sni;
             copy.Imports.Remove(manual);
         }
         n.DeploymentId=r.Deployment;n.Password=r.Secret;n.Pin=r.Pin;n.Port=r.Port;
@@ -62,7 +63,7 @@ public partial class Shell {
         if(busy||polling){subtitle.Text="正在刷新，请稍后再试。";return;}
         if(!Ask("重新接管 · 只读核对",m.Name+"   "+m.Host+"\nyunzhan-"+kind+
             "\n\n通过 SSH 核对云栈部署清单、证书、端口和来源规则，读取该节点的连接密码。不会重启服务或修改服务器。核对后由你确认是否保存。"))return;
-        Busy(true);ReleaseMonitor();
+        Busy(true);ReleaseMonitor();bool saved=false;
         try{
             subtitle.Text="正在核对原部署，请稍候…";
             var copy=await Task.Run(()=>Engine.ReadDeployment(m,kind));
@@ -75,11 +76,17 @@ public partial class Shell {
                 subtitle.Text="已取消，档案与服务器保持原状。";return;
             }
             Engine.Snapshot(nodes);
-            SaveManaged(m,copy);
-            history.Log(copy.Id,n.Label+" · 重新接管 · "+n.State);
+            SaveManaged(m,copy);saved=true;
+            Hub(copy);
+            string warning="";
+            try{history.Log(copy.Id,n.Label+" · 重新接管 · "+n.State);}
+            catch(Exception){warning="（历史记录未写入）";}
             if(n.Ready&&copy.Included(n))AutoProfile(copy);
-            Hub(copy);subtitle.Text="已重新接管 "+n.Label+" · "+(n.Note!=""?n.Note:n.State);
-        }catch(Exception ex){subtitle.Text="接管未完成，请核对档案。";Error(ex);}
+            subtitle.Text="已重新接管 "+n.Label+" · "+(n.Note!=""?n.Note:n.State)+warning;
+        }catch(Exception ex){
+            subtitle.Text=saved?"接管已保存，后续刷新未完成。":"接管未完成，请核对档案。";
+            Error(new InvalidOperationException(subtitle.Text+" "+ex.Message));
+        }
         finally{Busy(false);}
     }
 }

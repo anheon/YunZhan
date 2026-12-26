@@ -42,7 +42,7 @@ public partial class Machine {
     public Machine DeepCopy(){
         var m=Copy();
         m.Feed=Feed==null?null:Feed.Copy();m.NextFeed=NextFeed==null?null:NextFeed.Copy();
-        m.ExcludedClients=new List<string>(ExcludedClients);m.Imports=new List<ClientNode>(Imports);m.Bindings=new List<BindingRecord>(Bindings);
+        m.ExcludedClients=new List<string>(ExcludedClients);m.Imports=new List<ClientNode>(Imports);m.Bindings=Bindings.Select(b=>b.Copy()).ToList();
         m.Extra=Extra.Select(x=>x.Copy()).ToList();m.Instances(false);
         return m;
     }
@@ -97,7 +97,7 @@ public static partial class Engine {
         }else{
             Check(n.Kind=="hy2"||n.Kind=="anytls","未知协议。");
             b.AppendLine(n.Kind=="hy2"?"    type: hysteria2\n    alpn: [h3]":"    type: anytls\n    client-fingerprint: chrome");
-            b.AppendLine("    password: '"+n.Password+"'\n    sni: yunzhan.invalid\n    fingerprint: '"+n.Pin+"'");
+            b.AppendLine("    password: '"+n.Password+"'\n    sni: "+(n.ClientSni==""?"yunzhan.invalid":n.ClientSni)+"\n    fingerprint: '"+n.Pin+"'");
         }
         return b.ToString();
     }

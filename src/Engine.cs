@@ -18,11 +18,11 @@ using System.Web.Script.Serialization;
 [assembly:AssemblyProduct("云栈 VPS 助手")]
 [assembly:AssemblyCompany("YunZhan contributors")]
 [assembly:AssemblyCopyright("Copyright (c) 2026 YunZhan contributors")]
-[assembly:AssemblyVersion("3.5.0.0")]
-[assembly:AssemblyFileVersion("3.5.0.0")]
+[assembly:AssemblyVersion("3.5.1.0")]
+[assembly:AssemblyFileVersion("3.5.1.0")]
 namespace YunZhan {
 public partial class Machine {
- public string DeploymentId="";
+ public string DeploymentId="",ClientSni="";
  public string Id="",Name="",Host="",KeyFile="",Password="",Pin="",State="待检查",Note="",OS="",Capacity="",Last="",Speed="";
  // The last read-only observation conveys no ownership or install permission.
  public string Inventory="";
@@ -76,6 +76,7 @@ public static partial class Engine {
         (m.NextPassword==""||Regex.IsMatch(m.NextPassword??"",@"\A[a-f0-9]{64}\z"))),"待核对的配置无效。");
    Check(m.Watched!=null&&m.Watched.Count<=512&&m.Watched.All(item=>!String.IsNullOrEmpty(item)&&item.Length<=165&&!item.Any(char.IsControl)),"关注服务清单无效或超过 512 项。");
    Check(Regex.IsMatch(m.Id??"",@"\A[0-9a-f]{32}\z")&&Regex.IsMatch(m.Password??"",@"\A[a-f0-9]{64}\z"),"凭据不完整。");
+   Check(m.ClientSni==""||((m.Kind=="hy2"||m.Kind=="anytls")&&m.HasProfile&&Machine.DomainOK(m.ClientSni)),"节点 SNI 无效。");
    Check(m.DeploymentId==""||((m.Kind=="hy2"||m.Kind=="anytls")&&m.HasProfile&&Regex.IsMatch(m.DeploymentId??"",@"\A[a-f0-9]{32}\z")),"原部署身份无效。");
    Check(!String.IsNullOrWhiteSpace(m.Name)&&m.Name.Length<=42&&!m.Name.Any(char.IsControl),"请填写 1 至 42 个字符的名称。");
    IPAddress ip=null;
@@ -119,7 +120,7 @@ public static partial class Engine {
    var list=new List<Machine>(existing);
    foreach(var m in imported){
       if(list.Any(y=>m.Id==y.Id||m.Host==y.Host||String.Equals(m.Name,y.Name,StringComparison.OrdinalIgnoreCase)))continue;
-      var copy=m.Copy();copy.Reopen();foreach(var x in copy.Instances(false))if(x.HasProfile)x.State="需检查";list.Add(copy);
+      var copy=m.DeepCopy();copy.Reopen();copy.MarkRestored();list.Add(copy);
    }
    return list;
  }
@@ -206,6 +207,9 @@ public static partial class Engine {
  }
  public static void AcceptReply(Machine m,string op,string result,string value,int exitCode){
     Check(exitCode==0,"SSH 会话中断或指令执行失败。请重新检查服务器。");
+    if(result=="attention"&&op=="check"&&m.NextPort!=0&&m.HasProfile&&m.Pin==value){
+        m.State="需检查";m.Eligible=m.Missing=m.Pending=false;return;
+    }
     if(result=="attention"&&op=="check"&&m.Pending&&!m.HasProfile&&Regex.IsMatch(value??"",@"\A[a-f0-9]{64}\z")){
         m.Pin=value;m.State="需检查";m.Eligible=m.Missing=m.Pending=false;return;
     }
@@ -228,7 +232,7 @@ public static partial class Engine {
         m.Eligible=true;m.Pending=m.Missing=false;m.State="检查通过";return;
     }
     if(result=="removed"&&op=="remove"){
-        m.DeploymentId="";m.PublicKey="";m.State="已卸载";m.Pin="";m.Eligible=m.Pending=m.Missing=false;m.Password=RandomHex();m.Speed="";return;
+        m.DeploymentId=m.ClientSni="";m.FinishRevision(false);m.PublicKey="";m.State="已卸载";m.Pin="";m.Eligible=m.Pending=m.Missing=false;m.Password=RandomHex();m.Speed="";return;
     }
     throw new InvalidDataException("没有收到与本次操作匹配的结果，请重新检查。");
  }
@@ -383,13 +387,14 @@ public static partial class Engine {
     if(op=="stats"){Check(result=="sample","没有收到监控数据");report("sample:"+value);return;}
     bool recover=reportsMode&&op=="check"&&!m.HasProfile&&!m.Pending;
     if(keyed&&(result=="ready"||result=="attention"||recover))Check(pub!=null,"节点公钥缺失。");
+    if(revised)Check(!legacy&&m.HasProfile&&reportsMode&&value==m.Pin,"变更回执不完整，已保留待核对信息。");
     if(recover){
         Check(!legacy&&String.IsNullOrEmpty(m.Pin)&&Regex.IsMatch(value??"",@"\A[a-f0-9]{64}\z"),"无法核对节点的身份。");
         Check(confirmRecovery!=null&&confirmRecovery(value),"未确认恢复，已保留原档案。");
         m.Pin=value;m.Eligible=m.Missing=false;
         m.State=result=="stopped"?"已停止":result=="ready"?"已部署":"需检查";
     }else AcceptReply(m,op,result,value,code);
-    if((result=="ready"||result=="stopped")&&(op=="check"||op=="repair"))m.FinishRevision(op=="repair"||revised);
+    if((result=="ready"||result=="stopped"||result=="attention")&&(op=="check"||op=="repair"))m.FinishRevision(op=="repair"||revised);
     if(pub!=null)m.PublicKey=pub;
     m.OS=os;m.Capacity=capacity;m.Legacy=legacy;
     if(reportsMode)m.DynamicIp=access.Value;

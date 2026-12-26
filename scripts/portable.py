@@ -6,8 +6,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-NAME = "YunZhan-v3.5.0-win-x64.zip"
-SETUP = "YunZhan-v3.5.0-Setup-x64.exe"
+NAME = "YunZhan-v3.5.1-win-x64.zip"
+SETUP = "YunZhan-v3.5.1-Setup-x64.exe"
 FILES = {
     "YunZhan.exe": ROOT / "build" / "YunZhan.exe",
     "LICENSE": ROOT / "LICENSE",

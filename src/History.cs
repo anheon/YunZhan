@@ -94,6 +94,7 @@ public class History:IDisposable {
           CREATE INDEX IF NOT EXISTS search ON events(k,id,t);
           CREATE INDEX IF NOT EXISTS event_order ON events(k);
           CREATE TABLE IF NOT EXISTS trend(id TEXT,step INTEGER,t INTEGER,c INTEGER,m INTEGER,d INTEGER,n INTEGER,rx INTEGER,tx INTEGER,PRIMARY KEY(id,step,t));
+          CREATE TABLE IF NOT EXISTS gaps(id TEXT,day TEXT,PRIMARY KEY(id,day));
           CREATE TABLE IF NOT EXISTS usage(id TEXT,day TEXT,bytes INTEGER,PRIMARY KEY(id,day));");
           // Legacy buckets have no independent count for valid rate observations.
           if(!Query("PRAGMA table_info(trend)").Any(r=>r[1]=="rates"))
@@ -152,7 +153,7 @@ public class History:IDisposable {
         }
     }
     public void Clear(){
-        Transaction(()=>Query("DELETE FROM events WHERE k<>'prefs';DELETE FROM trend;DELETE FROM usage;"));
+        Transaction(()=>Query("DELETE FROM events WHERE k<>'prefs';DELETE FROM trend;DELETE FROM usage;DELETE FROM gaps;"));
         try{Query("VACUUM");}
         catch(InvalidOperationException ex){throw new InvalidOperationException("历史记录已清除，数据库压缩未完成。",ex);}
     }
@@ -184,13 +185,15 @@ public class History:IDisposable {
             if(last!=null&&last.Boot==s.Boot&&last.Rx<=s.Rx&&last.Tx<=s.Tx){
                 var rx=s.Rx-last.Rx;var tx=s.Tx-last.Tx;
                 if(dt<=600){s.RateKnown=true;s.Down=rx/dt;s.Sent=tx/dt;}
-                if(Day(last.At)==Day(s.At)){
+                if(Day(last.At).Substring(0,7)==Day(s.At).Substring(0,7)){
+                    // Book cross-day increments once, on the observation date.
                     s.Delta=rx+tx;
                     Increment(id,s.At,s.Delta);
                     foreach(var k in s.Bytes.Keys)if(last.Bytes.ContainsKey(k)&&s.Run[k]==last.Run[k]&&s.Bytes[k]>=last.Bytes[k])
                         Increment(id+"-"+k,s.At,s.Bytes[k]-last.Bytes[k]);
                 }
             }
+            if(s.Delta<0)Query("INSERT OR IGNORE INTO gaps VALUES("+Q(id)+","+Q(Day(s.At))+")");
             foreach(int step in new[]{1,60,3600,86400}){
                 long bucket=step==86400?DayStart(s.At,TimeZoneInfo.Local):s.At/step*step;
                 // A repeated wall-clock second belongs to the new sample. Only
@@ -206,6 +209,10 @@ public class History:IDisposable {
     }
     void Increment(string id,long at,long bytes){
         Query("INSERT INTO usage VALUES("+Q(id)+","+Q(Day(at))+","+bytes+") ON CONFLICT(id,day) DO UPDATE SET bytes=bytes+excluded.bytes");
+    }
+    internal bool HasGap(string id){
+        string day=Day(Now);
+        return Query("SELECT 1 FROM gaps WHERE id="+Q(id)+" AND day BETWEEN "+Q(day.Substring(0,7)+"-01")+" AND "+Q(day)+" LIMIT 1").Count!=0;
     }
     public long Total(string id,bool month=false){
         string day=Day(Now);
