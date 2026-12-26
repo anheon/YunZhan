@@ -74,7 +74,7 @@ public partial class Shell {
         Engine.Snapshot(nodes);
         var updated=root.DeepCopy();
         var item=updated.Instances(false).Single(x=>x.Id==n.Id);
-        item.Password=Engine.RandomHex();item.Pin=item.PublicKey=item.Speed=item.Note="";item.State="待检查";
+        item.Password=Engine.RandomHex();item.DeploymentId="";item.Pin=item.PublicKey=item.Speed=item.Note="";item.State="待检查";
         item.Missing=item.Eligible=item.Pending=item.DynamicIp=item.Legacy=false;
         var next=nodes.Select(x=>x==root?updated:x).ToList();
         Engine.Save(Engine.StorePath,next);

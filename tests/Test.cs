@@ -867,7 +867,44 @@ public class Test {
     var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(image));
     using(var f=File.Create(Path.Combine(root,s+".png")))enc.Save(f);
  }
+ static void TestReclaim(){
+    var host=Machine.New();host.Host="1.1.1.1";host.Name="演示服务器";
+    var a=host.Instances().Single(x=>x.Kind=="anytls");a.Pin=new string('e',64);a.State="已部署";
+    string dep=new string('3',32),secret=new string('2',64),pin=new string('b',64);
+    Func<string,string> receipt=state=>Convert.ToBase64String(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(
+         new {Kind="hy2",Deployment=dep,Secret=secret,Port=39184,Pin=pin,Status=state,Access="fixed"})));
+    string blob=receipt("ready");
+    var copy=Engine.PreviewReclaim(host,"hy2",blob);
+    Req(!host.InUse&&copy.Id==host.Id&&copy.DeploymentId==dep&&copy.Ready&&copy.Password==secret);
+    Req(copy.Extra.Single(x=>x.Kind=="anytls").Password==a.Password&&Engine.SubscriptionNodes(copy).Count==2);
+    Req(Engine.Payload(copy,"check").Contains("\"id\":\""+dep+"\"")&&!Engine.Payload(copy,"check").Contains(secret));
+    Req(Engine.Payload(host,"reclaim").Contains("{\"act\":\"reclaim\",\"kind\":\"hy2\"}"));
+    var path=Path.Combine(root,"reclaim.db");
+    Engine.Save(path,new List<Machine>{copy});
+    var saved=Engine.Read(path).Single();
+    Req(saved.DeploymentId==dep&&saved.Id==host.Id&&Engine.SubscriptionNodes(saved).Count==2);
+    Engine.AcceptReply(saved,"remove","removed","ok",0);
+    Req(saved.DeploymentId==""&&!saved.InUse&&saved.Extra.Single(x=>x.Kind=="anytls").Ready);
+    MustFail(()=>Engine.PreviewReclaim(copy,"hy2",blob));
+    MustFail(()=>Engine.PreviewReclaim(host,"wg",blob));
+    MustFail(()=>Engine.PreviewReclaim(host,"anytls",blob));
+    MustFail(()=>Engine.PreviewReclaim(host,"hy2",receipt("unknown")));
+    MustFail(()=>Engine.PreviewReclaim(host,"hy2","!"));
+    foreach(var state in new[]{"source","stopped","attention"}){
+        var pending=Engine.PreviewReclaim(host,"hy2",receipt(state));
+        Req(pending.InUse&&!pending.Ready&&Engine.SubscriptionNodes(pending).Count==1);
+    }
+    var manual=new ClientNode{Kind="hy2",Port=39184,Secret=secret,Pin=pin,Sni="yunzhan.invalid"};
+    host.Imports.Add(manual);host.ExcludedClients.Add(manual.Id);
+    var merged=Engine.PreviewReclaim(host,"hy2",blob);
+    Req(merged.Imports.Count==0&&host.Imports.Count==1&&!merged.Included(merged));
+    manual.Secret="different";
+    MustFail(()=>Engine.PreviewReclaim(host,"hy2",blob));
+    Req(!host.InUse&&host.Imports.Count==1&&a.Ready);
+    Console.WriteLine("Native reclaim, stable profile IDs, import conflicts, backup and subscription OK");
+ }
  static void TestModes(){
+    TestReclaim();
     Req(Shell.DiscoveredKind("jp-hy2.service")=="HY2"&&Shell.DiscoveredKind("wg-quick@wg0.service")=="WireGuard");
     Req(Shell.DiscoveredKind("yunzhan-anytls.service")=="AnyTLS"&&Shell.DiscoveredKind("ssh.service")=="");
     var host=Machine.New();host.Host="1.1.1.1";host.Name="演示服务器";
@@ -1139,15 +1176,15 @@ public class Test {
     var original=ui;
     try{
         var guide=new Shell.GuideView();ui=guide.Root;
-        Req(guide.Selected=="快速上手"&&guide.Matches==17&&guide.Titles.Contains("管理模式"));
+        Req(guide.Selected=="快速上手"&&guide.Matches==18&&guide.Titles.Contains("管理模式")&&guide.Titles.Contains("重新接管云栈节点"));
         Snap("guide",920,720);Snap("guide-small",665,470);
         foreach(var name in guide.Titles){guide.Select(name);Req(guide.Selected==name);}
         guide.Search.Text="passPHRASE";Req(guide.Matches>=2);
         guide.Search.Text="权限过宽";Req(guide.Matches>=2);
         Snap("guide-search",900,640);
-        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==17);
+        guide.Search.Clear();Req(guide.Selected=="添加服务器"&&guide.Matches==18);
         guide.Search.Text="yz_no_such_topic";Req(guide.Selected==null&&guide.Matches==0);
-        guide.Select("添加服务器");Req(guide.Matches==17&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
+        guide.Select("添加服务器");Req(guide.Matches==18&&guide.Selected=="添加服务器"&&guide.Search.Text=="");
         Console.WriteLine("Embedded guide: chapters, search, no results and reset OK");
     }finally{ui=original;}
  }
@@ -1262,7 +1299,7 @@ public class Test {
    }
    Console.WriteLine("DPAPI, template, input validation OK");
    var app=new Application();System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
-   window=new Shell(true);ui=(FrameworkElement)window.Content;window.Content=null;
+   window=new Shell(true);Req(window.Title.Contains(AppUpdate.Current.ToString(3)));ui=(FrameworkElement)window.Content;window.Content=null;
    Snap("home");Snap("small",925,615);
     window.ServersTest();Snap("servers");
     window.EditTest();Snap("new");Snap("new-small",925,610);window.PasswordModeTest();Snap("password-mode");TestGuide();

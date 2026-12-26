@@ -80,6 +80,7 @@ public partial class Shell {
         sample.Append("item:unit|jp-hy2.service|active|enabled");
         sample.Append("item:unit|wg-quick@wg0.service|exited|enabled");
         sample.Append("item:unit|yunzhan-anytls.service|active|enabled");
+        sample.Append("item:unit|yunzhan-hy2.service|active|enabled");
         sample.Append("listing:ok");
         listings[m.Id]=sample;
         if(page=="manage")BoundPage(m,m.Bindings.Single());
@@ -108,6 +109,12 @@ public partial class Shell {
             string label=DiscoveredKind(row.Name);
             if(label==""||m.Bindings.Any(x=>x.Source+".service"==row.Name)||
                 m.Instances(false).Any(n=>n.InUse&&"yunzhan-"+n.Kind+".service"==row.Name))continue;
+            if(row.Name=="yunzhan-hy2.service"||row.Name=="yunzhan-anytls.service"){
+                string kind=row.Name=="yunzhan-hy2.service"?"hy2":"anytls";
+                panel.Children.Add(Pad(Card(Split(Heading(label+"   ·   仅监控",row.Label+"   "+row.Status),
+                    Lite("重新接管",()=>Reclaim(m,kind))),White,14),0,8));
+                continue;
+            }
             bool known=row.Name=="jp-hy2.service"||row.Name=="jp-ss-download.service";
             string note=row.Name.StartsWith("yunzhan-")?"请恢复原档案后管理":label=="WireGuard"?"独立隧道，保留原设置":"暂无兼容的监管模板";
             panel.Children.Add(Pad(Card(Split(Heading(label+"   ·   仅监控",row.Label+"   "+row.Status),

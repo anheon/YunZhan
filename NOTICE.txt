@@ -1,8 +1,8 @@
-YunZhan 3.4.0
+YunZhan 3.5.0
 Copyright (c) 2026 YunZhan contributors
 SPDX-License-Identifier: AGPL-3.0-only
 
-YunZhan 3.4.0 as a whole is free software under the GNU Affero General
+YunZhan 3.5.0 as a whole is free software under the GNU Affero General
 Public License, version 3 only. You may redistribute and modify it under
 those terms. It comes without any warranty. See LICENSE for details.
 The complete corresponding source, including the build scripts and README,
@@ -10,7 +10,7 @@ is in SOURCE.zip beside YunZhan.exe.
 
 This release incorporates earlier MIT-licensed code from YunZhan 1.4.0. The following notice
 is retained for that earlier code. It does not grant an alternative MIT
-license for the 3.4.0 release as a whole.
+license for the 3.5.0 release as a whole.
 
 MIT License
 

@@ -43,7 +43,10 @@ def out(*args):
     return call(*args).stdout.decode('utf-8','replace').strip()
 def valid(data):
     need(data.get('access','fixed') in ('fixed','dynamic'),'访问模式无效')
-    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node','supervise','feed'],'未知操作')
+    need(data['act'] in ['check','install','repair','remove','start','stop','restart','upgrade','stats','inspect','import-node','supervise','feed','reclaim'],'未知操作')
+    if data['act']=='reclaim':
+        need(set(data)=={'act','kind'} and data['kind'] in ('hy2','anytls'),'重新接管请求无效')
+        return
     if data['act'] in ('inspect','stats','import-node','supervise','feed'):return
     need(type(data['port']) is int and 1024<=data['port']<=65535,'服务端口错误')
     need(re.fullmatch('[a-f0-9]{32}',data['id']) and re.fullmatch('[a-f0-9]{64}',data['proof']),'设备凭据无效')
@@ -1421,6 +1424,62 @@ def feed_manager(data):
         raise
     return feed_reply(meta)
 
+# Recover only a native deployment with a reproducible unit and firewall.
+# The existing password never enters normal progress messages or command arguments.
+def reclaim_paths():
+    for folder in (ROOT.parent,ROOT,UNIT.parent):
+        need(not folder.is_symlink() and folder.is_dir() and protected_core(folder.stat()),'服务目录权限异常，无法重新接管')
+    for path in [UNIT]+[ROOT/n for n in (*ASSETS,'owner.json')]:
+        st=path.lstat()
+        need(stat.S_ISREG(st.st_mode) and protected_core(st) and
+             (path.name=='sing-box' or st.st_nlink==1),'服务文件或权限异常，无法重新接管')
+        if path.name in ('owner.json','config.json'):
+            need(not st.st_mode & 0o077 and st.st_size<=65536,'配置或清单保护异常')
+    need(out('systemctl','show','--property=FragmentPath','--value',SERVICE)==str(UNIT)
+         and not out('systemctl','show','--property=DropInPaths','--value',SERVICE)
+         and out('systemctl','show','--property=NeedDaemonReload','--value',SERVICE)=='no',
+         '服务定义已覆盖或待重载，请先核对')
+
+def reclaim(peer):
+    need(KIND in ('hy2','anytls'),'该协议需恢复原档案')
+    reclaim_paths()
+    raw=(ROOT/'owner.json').read_bytes()
+    meta=json.loads(raw)
+    need(isinstance(meta.get('files'),dict),'缺少完整清单，请恢复原档案')
+    candidate=dict(act='check',id=meta['id'],port=meta['port'],proof=meta['check'])
+    valid(candidate)
+    need(own(candidate),'未找到原部署')
+    # 1.4 used ExecStartPost and did not enable IPAccounting.
+    unit=unit_text()
+    allowed={sha(unit.encode())}
+    if KIND=='hy2':
+        allowed.add('ba028171b1e265952ce5cac2cef14d48b6c3c3453689f8ec73453783d0123157')
+    need(meta['unit'] in allowed,'未知的服务模板，请使用原档案')
+    source=(ROOT/'peer').read_text().strip()
+    dynamic=source=='dynamic'
+    need(dynamic or ipaddress.IPv4Address(source).is_global,'来源记录无效')
+    tag=PREFIX+candidate['id'][:12]
+    need(any(meta['fw']==sha(fwtext(candidate['port'],mode,tag,dynamic).encode())
+             for mode in ('filter','isolated')),'防火墙模板不匹配')
+    cfg=json.loads((ROOT/'config.json').read_bytes())
+    inbound=cfg['inbounds'][0]
+    secret=inbound['users'][0]['password']
+    need(re.fullmatch('[a-f0-9]{64}',secret) and sha(secret.encode())==candidate['proof'],'节点密码与清单不匹配')
+    expected=server(dict(candidate,key=secret),source,(ROOT/'cert.pem').read_text(),inbound['tls']['key'][0])
+    need(cfg==expected,'节点协议、证书、用户或来源与模板不匹配')
+    pin=certificate()
+    state=stable_state(SERVICE)
+    if state=='inactive':
+        status='stopped'
+    elif state!='active' or not healthy(candidate):
+        status='attention'
+    else:
+        status='ready' if dynamic or source==peer else 'source'
+    need(raw==(ROOT/'owner.json').read_bytes() and own(candidate) and state==stable_state(SERVICE),'核对期间服务发生变化，请重新扫描')
+    result=dict(Kind=KIND,Deployment=candidate['id'],Port=candidate['port'],Secret=secret,Pin=pin,
+                Access='dynamic' if dynamic else 'fixed',Status=status)
+    print('YZ1|node|'+base64.b64encode(json.dumps(result).encode()).decode(),flush=True)
+
 def main(data):
     valid(data)
     peer=str(ipaddress.IPv4Address(os.environ['SSH_CONNECTION'].split()[0]))
@@ -1448,12 +1507,14 @@ def main(data):
         return
     lock=None
     lock_path=Path('/run/lock/yunzhan-hy2.lock')
-    if data['act']!='check' or lock_path.exists():
-        lock=lock_path.open('r' if data['act']=='check' else 'a')
+    readonly=data['act'] in ('check','reclaim')
+    if not readonly or lock_path.exists():
+        lock=lock_path.open('r' if readonly else 'a')
     try:
         if lock:
             try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:raise Failure('另一项管理操作仍在执行，请稍后重试')
+        if data['act']=='reclaim':return reclaim(peer)
         if data['act']=='feed':return feed_manager(data)
         if data['act']=='supervise':return standalone(data,peer,arch)
         manage(data,peer,target,arch,ram,free)

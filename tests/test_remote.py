@@ -56,6 +56,57 @@ class Remote(unittest.TestCase):
         if self.req['key']:self.assertNotIn(self.req['key'],capture.getvalue())
         self.assertNotIn(self.req['proof'],capture.getvalue())
         return capture.getvalue()
+    def prepare_reclaim(self):
+        self.runstep('install')
+        self.calls.clear()
+        self.m.update(reclaim_paths=lambda:None,stable_state=lambda svc:'active')
+    def test_reclaim_readonly_and_status(self):
+        import base64
+        self.prepare_reclaim()
+        root=self.m['ROOT']
+        before={p:p.read_bytes() for p in root.iterdir()}
+        for state,peer,ok,result in [('active','8.8.4.4',True,'ready'),('active','8.8.8.8',True,'source'),
+                                    ('inactive','8.8.4.4',False,'stopped'),('active','8.8.4.4',False,'attention')]:
+            self.m['stable_state']=lambda svc:state
+            self.healthy=ok
+            capture=io.StringIO()
+            with contextlib.redirect_stdout(capture):self.m['reclaim'](peer)
+            line=capture.getvalue().strip()
+            self.assertTrue(line.startswith('YZ1|node|'))
+            self.assertNotIn(self.req['key'],line)
+            record=json.loads(base64.b64decode(line.split('|')[2]))
+            self.assertEqual((record['Deployment'],record['Secret'],record['Status']),(self.req['id'],self.req['key'],result))
+        self.assertEqual(before,{p:p.read_bytes() for p in root.iterdir()})
+        self.assertEqual(self.calls,[])
+    def test_reclaim_invalid_request(self):
+        for fields in [dict(kind='wg'),dict(kind='vless'),dict(kind='hy2',source='arbitrary'),dict(kind='hy2',port=1234)]:
+            with self.assertRaises(self.m['Failure']):self.m['valid'](dict(fields,act='reclaim'))
+    def test_reclaim_rejects_drift(self):
+        self.prepare_reclaim()
+        path=self.m['ROOT']/'owner.json'
+        meta=json.loads(path.read_bytes())
+        for change in [dict(files=None),dict(check='0'*64),dict(port=3333),dict(id='0'*32)]:
+            path.write_text(json.dumps(dict(meta,**change)))
+            with self.assertRaises(self.m['Failure']):self.m['reclaim']('8.8.4.4')
+        path.write_text(json.dumps(meta))
+        (self.m['ROOT']/'config.json').write_text('{}')
+        with self.assertRaises(self.m['Failure']):self.m['reclaim']('8.8.4.4')
+    def test_reclaim_modified_templates(self):
+        self.prepare_reclaim()
+        root=self.m['ROOT']
+        path=root/'owner.json'
+        meta=json.loads(path.read_bytes())
+        unit=self.m['UNIT']
+        original=unit.read_bytes()
+        unit.write_bytes(original+b'# custom')
+        path.write_text(json.dumps(dict(meta,unit=self.m['sha'](unit.read_bytes()))))
+        with self.assertRaises(self.m['Failure']):self.m['reclaim']('8.8.4.4')
+        unit.write_bytes(original)
+        cfg=json.loads((root/'config.json').read_bytes())
+        cfg['inbounds'][0]['users'].append(dict(name='other',password='test'))
+        (root/'config.json').write_text(json.dumps(cfg))
+        path.write_text(json.dumps(dict(meta,files=self.m['inventory'](root))))
+        with self.assertRaises(self.m['Failure']):self.m['reclaim']('8.8.4.4')
     def test_change_credentials_and_recover_lost_reply(self):
         self.runstep('install')
         self.req.update(newPort=44550,newKey='e'*64,newProof=self.m['sha'](b'e'*64))
